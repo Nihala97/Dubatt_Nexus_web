@@ -719,6 +719,35 @@
             color: var(--txtmu);
             font-size: 12.5px;
         }
+
+        .row-cancelled td {
+            background: #fef2f2 !important;
+            color: #9ca3af;
+        }
+
+        .row-cancelled .qty-in,
+        .row-cancelled .qty-out {
+            text-decoration: line-through;
+            color: #9ca3af;
+        }
+
+        .st-pill {
+            display: inline-block;
+            padding: 2px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .st-0 {
+            background: #d1fae5;
+            color: #065f46;
+        }
+
+        .st-1 {
+            background: #fee2e2;
+            color: #991b1b;
+        }
     </style>
 @endpush
 
@@ -981,6 +1010,7 @@
                                 </svg>
                             </span>
                         </th>
+                        <th>Status</th>
                     </tr>
                 </thead>
                 <tbody id="reportBody">
@@ -994,6 +1024,7 @@
                             PAGE TOTAL</td>
                         <td class="num" id="footIn"></td>
                         <td class="num" id="footOut"></td>
+                        <td></td>
                         <td></td>
                     </tr>
                 </tfoot>
@@ -1331,20 +1362,22 @@
 
             let pageIn = 0, pageOut = 0;
             tbody.innerHTML = rows.map(r => {
+                const cancelled = Number(r.is_cancelled) === 1;
                 pageIn += Number(r.in_qty) || 0;
                 pageOut += Number(r.out_qty) || 0;
                 const unit = `<span class="unit">${escHtml(r.unit)}</span>`;
                 const code = r.material_code ? escHtml(r.material_code) + ' · ' : '';
                 const desc = r.material_desc ? `<div class="sub">${escHtml(r.material_desc)}</div>` : '';
 
-                return `<tr>
-                                            <td style="font-weight:600">${escHtml(r.date)}</td>
-                                            <td><div style="font-weight:700">${escHtml(r.doc_no)}</div><div class="sub">${escHtml(r.process_type)}</div></td>
-                                            <td><div style="font-weight:600">${code}${escHtml(r.material_name)}</div>${desc}</td>
-                                            <td class="num">${r.in_qty ? `<span class="qty-in">${fmt(r.in_qty)}</span>${unit}` : '—'}</td>
-                                            <td class="num">${r.out_qty ? `<span class="qty-out">${fmt(r.out_qty)}</span>${unit}` : '—'}</td>
-                                            <td class="num"><span class="qty-bal">${fmt(r.balance_qty)}</span>${unit}</td>
-                                        </tr>`;
+                return `<tr class="${cancelled ? 'row-cancelled' : ''}">
+                                <td style="font-weight:600">${escHtml(r.date)}</td>
+                                <td><div style="font-weight:700">${escHtml(r.doc_no)}</div><div class="sub">${escHtml(r.process_type)}</div></td>
+                                <td><div style="font-weight:600">${code}${escHtml(r.material_name)}</div>${desc}</td>
+                                <td class="num">${r.in_qty ? `<span class="qty-in">${fmt(r.in_qty)}</span>${unit}` : '—'}</td>
+                                <td class="num">${r.out_qty ? `<span class="qty-out">${fmt(r.out_qty)}</span>${unit}` : '—'}</td>
+                                <td class="num"><span class="qty-bal">${fmt(r.balance_qty)}</span>${unit}</td>
+                                <td><span class="st-pill st-${cancelled ? 1 : 0}">${cancelled ? 'Cancelled (1)' : 'Submitted (0)'}</span></td>
+                            </tr>`;
             }).join('');
 
             document.getElementById('footIn').textContent = pageIn ? fmt(pageIn) : '—';
@@ -1450,10 +1483,10 @@
             if (!all.length) return;
 
             const wsData = [
-                ['Date', 'Document No', 'Transaction Type', 'Material Code', 'Material', 'Description', 'In Qty', 'Out Qty', 'Current Balance'],
+                ['Date', 'Document No', 'Transaction Type', 'Material Code', 'Material', 'Description', 'In Qty', 'Out Qty', 'Current Balance', 'Status'],
                 ...all.map(r => [
                     r.date, r.doc_no, r.process_type, r.material_code, r.material_name, r.material_desc,
-                    r.in_qty, r.out_qty, r.balance_qty,
+                    r.in_qty, r.out_qty, r.balance_qty, r.is_cancelled ? 'Cancelled' : 'Submitted',
                 ]),
             ];
 

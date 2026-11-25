@@ -549,8 +549,8 @@
         }
 
         /* ═══════════════════════════════════════════════════════════════════════════
-                           DETAIL MODAL
-                        ═══════════════════════════════════════════════════════════════════════════ */
+                                               DETAIL MODAL
+                                            ═══════════════════════════════════════════════════════════════════════════ */
         .modal-overlay {
             display: none;
             position: fixed;
@@ -764,6 +764,17 @@
             .fg {
                 grid-template-columns: 1fr
             }
+        }
+
+        .btn-print {
+            background: var(--g);
+            color: #fff;
+        }
+
+        .btn-print:hover {
+            background: var(--gd);
+            box-shadow: 0 4px 14px rgba(26, 122, 58, .28);
+            transform: translateY(-1px);
         }
     </style>
 @endpush
@@ -1051,6 +1062,16 @@
             <div class="modal-footer">
                 <button class="btn btn-outline btn-sm" onclick="closeModal()">Close</button>
             </div>
+            <div class="modal-footer">
+                <button class="btn btn-print btn-sm" onclick="printDetail()">
+                    <svg viewBox="0 0 24 24">
+                        <polyline points="6 9 6 2 18 2 18 9" />
+                        <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                        <rect x="6" y="14" width="12" height="8" />
+                    </svg>
+                    Print
+                </button>
+            </div>
         </div>
     </div>
 
@@ -1152,21 +1173,21 @@
                 // View button: only for Testing Done (status_key === 2)
                 const viewBtn = r.test_status_key === 2 && r.acid_test_id
                     ? `<button class="act-btn" onclick="openDetail(${r.acid_test_id})" title="View Detail">
-                                            <svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                                       </button>`
+                                                                <svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                                                           </button>`
                     : `<span style="color:var(--txtmu);font-size:12px">—</span>`;
 
                 return `<tr>
-                                    <td style="font-weight:700">${escHtml(r.lot_number)}</td>
-                                    <td>${escHtml(r.vehicle_number)}</td>
-                                    <td>${escHtml(r.supplier_name)}</td>
-                                    <td style="font-weight:600">${escHtml(r.test_date)}</td>
-                                    <td class="num">${r.received_qty ? fmtNum(r.received_qty) + '<span style="font-size:11px;color:var(--txtmu);margin-left:3px">KG</span>' : '—'}</td>
-                                    <td class="num">${r.avg_pf_weight ? fmtNum(r.avg_pf_weight, 3) + '<span style="font-size:11px;color:var(--txtmu);margin-left:3px">KG</span>' : '—'}</td>
-                                    <td style="text-align:center">${pallets}</td>
-                                    <td style="text-align:center">${BADGE[r.test_status_key] ?? escHtml(r.test_status)}</td>
-                                    <td style="text-align:center">${viewBtn}</td>
-                                </tr>`;
+                                                        <td style="font-weight:700">${escHtml(r.lot_number)}</td>
+                                                        <td>${escHtml(r.vehicle_number)}</td>
+                                                        <td>${escHtml(r.supplier_name)}</td>
+                                                        <td style="font-weight:600">${escHtml(r.test_date)}</td>
+                                                        <td class="num">${r.received_qty ? fmtNum(r.received_qty) + '<span style="font-size:11px;color:var(--txtmu);margin-left:3px">KG</span>' : '—'}</td>
+                                                        <td class="num">${r.avg_pf_weight ? fmtNum(r.avg_pf_weight, 3) + '<span style="font-size:11px;color:var(--txtmu);margin-left:3px">KG</span>' : '—'}</td>
+                                                        <td style="text-align:center">${pallets}</td>
+                                                        <td style="text-align:center">${BADGE[r.test_status_key] ?? escHtml(r.test_status)}</td>
+                                                        <td style="text-align:center">${viewBtn}</td>
+                                                    </tr>`;
             }).join('');
 
             document.getElementById('footQty').innerHTML =
@@ -1287,86 +1308,86 @@
 
             // Info grid
             html += `<div class="mig">
-                                <div class="mig-item"><span class="mig-lbl">Test Date</span><span class="mig-val">${esc(t.test_date)}</span></div>
-                                <div class="mig-item"><span class="mig-lbl">Lot No</span><span class="mig-val" style="font-size:16px;font-weight:900">${esc(t.lot_number)}</span></div>
-                                <div class="mig-item"><span class="mig-lbl">Supplier</span><span class="mig-val">${esc(t.supplier_name)}</span></div>
-                                <div class="mig-item"><span class="mig-lbl">Vehicle No</span><span class="mig-val">${esc(t.vehicle_number)}</span></div>
-                                <div class="mig-item"><span class="mig-lbl">Invoice Qty</span><span class="mig-val">${fmt(t.invoice_qty, 0)}</span></div>
-                                <div class="mig-item"><span class="mig-lbl">In-House Wt</span><span class="mig-val">${fmt(t.received_qty, 0)} KG</span></div>
-                                <div class="mig-item"><span class="mig-lbl">Foreign Material Wt</span><span class="mig-val">${fmt(t.foreign_material_weight, 0)} KG</span></div>
-                                <div class="mig-item"><span class="mig-lbl">Avg Pallet Wt</span><span class="mig-val">${fmt(t.avg_pallet_weight, 0)} KG</span></div>
-                                <div class="mig-item"><span class="mig-lbl">Recorded By</span><span class="mig-val">${esc(t.created_by_name)}</span></div>
-                            </div>`;
+                                                    <div class="mig-item"><span class="mig-lbl">Test Date</span><span class="mig-val">${esc(t.test_date)}</span></div>
+                                                    <div class="mig-item"><span class="mig-lbl">Lot No</span><span class="mig-val" style="font-size:16px;font-weight:900">${esc(t.lot_number)}</span></div>
+                                                    <div class="mig-item"><span class="mig-lbl">Supplier</span><span class="mig-val">${esc(t.supplier_name)}</span></div>
+                                                    <div class="mig-item"><span class="mig-lbl">Vehicle No</span><span class="mig-val">${esc(t.vehicle_number)}</span></div>
+                                                    <div class="mig-item"><span class="mig-lbl">Invoice Qty</span><span class="mig-val">${fmt(t.invoice_qty, 0)}</span></div>
+                                                    <div class="mig-item"><span class="mig-lbl">In-House Wt</span><span class="mig-val">${fmt(t.received_qty, 0)} KG</span></div>
+                                                    <div class="mig-item"><span class="mig-lbl">Foreign Material Wt</span><span class="mig-val">${fmt(t.foreign_material_weight, 0)} KG</span></div>
+                                                    <div class="mig-item"><span class="mig-lbl">Avg Pallet Wt</span><span class="mig-val">${fmt(t.avg_pallet_weight, 0)} KG</span></div>
+                                                    <div class="mig-item"><span class="mig-lbl">Recorded By</span><span class="mig-val">${esc(t.created_by_name)}</span></div>
+                                                </div>`;
 
             // ── Pallet Weight Table ────────────────────────────────────────────────
             html += `<div class="msec-title">Incoming Scrap Battery — Pallet Weight</div>`;
             html += `<table class="mt">
-                                <thead><tr>
-                                    <th style="width:6%">SR.</th>
-                                    <th>Pallet No</th>
-                                    <th class="num">Gross Wt (KG)</th>
-                                    <th class="num">Avg P&amp;F Wt (KG)</th>
-                                    <th class="num">Net Wt (KG)</th>
-                                    <th>Remarks</th>
-                                </tr></thead>
-                                <tbody>`;
+                                                    <thead><tr>
+                                                        <th style="width:6%">SR.</th>
+                                                        <th>Pallet No</th>
+                                                        <th class="num">Gross Wt (KG)</th>
+                                                        <th class="num">Avg P&amp;F Wt (KG)</th>
+                                                        <th class="num">Net Wt (KG)</th>
+                                                        <th>Remarks</th>
+                                                    </tr></thead>
+                                                    <tbody>`;
             data.pallets.forEach(p => {
                 html += `<tr>
-                                    <td>${p.sr}</td>
-                                    <td class="lft" style="font-weight:600">${esc(p.pallet_no)}</td>
-                                    <td class="num">${fmt(p.gross_weight)}</td>
-                                    <td class="num">${fmt(p.avg_pf)}</td>
-                                    <td class="num">${fmt(p.net_weight)}</td>
-                                    <td class="lft">${esc(p.remarks)}</td>
-                                </tr>`;
+                                                        <td>${p.sr}</td>
+                                                        <td class="lft" style="font-weight:600">${esc(p.pallet_no)}</td>
+                                                        <td class="num">${fmt(p.gross_weight)}</td>
+                                                        <td class="num">${fmt(p.avg_pf)}</td>
+                                                        <td class="num">${fmt(p.net_weight)}</td>
+                                                        <td class="lft">${esc(p.remarks)}</td>
+                                                    </tr>`;
             });
             html += `</tbody>
-                                <tfoot><tr>
-                                    <td colspan="2" style="text-align:right;font-size:9.5px;letter-spacing:.5px;color:var(--txtmu)">TOTAL (KG)</td>
-                                    <td class="num">${fmt(totals.gross)}</td>
-                                    <td class="num">${fmt(totals.avg_pf_total)}</td>
-                                    <td class="num">${fmt(totals.net)}</td>
-                                    <td></td>
-                                </tr></tfoot>
-                            </table>`;
+                                                    <tfoot><tr>
+                                                        <td colspan="2" style="text-align:right;font-size:9.5px;letter-spacing:.5px;color:var(--txtmu)">TOTAL (KG)</td>
+                                                        <td class="num">${fmt(totals.gross)}</td>
+                                                        <td class="num">${fmt(totals.avg_pf_total)}</td>
+                                                        <td class="num">${fmt(totals.net)}</td>
+                                                        <td></td>
+                                                    </tr></tfoot>
+                                                </table>`;
 
             // ── Acid Content Table ─────────────────────────────────────────────────
             if (data.acid_rows.length) {
                 html += `<div class="msec-title" style="margin-top:24px">Acid Content Analysis in Scrap Battery</div>`;
                 html += `<table class="mt">
-                                    <thead><tr>
-                                        <th style="width:6%">SR.</th>
-                                        <th>Pallet No</th>
-                                        <th class="num">Initial Wt (KG)</th>
-                                        <th class="num">Drained Wt (KG)</th>
-                                        <th class="num">Wt Diff (KG)</th>
-                                        <th class="num">Acid %</th>
-                                        <th>Stock Code</th>
-                                        <th>Remarks</th>
-                                    </tr></thead>
-                                    <tbody>`;
+                                                        <thead><tr>
+                                                            <th style="width:6%">SR.</th>
+                                                            <th>Pallet No</th>
+                                                            <th class="num">Initial Wt (KG)</th>
+                                                            <th class="num">Drained Wt (KG)</th>
+                                                            <th class="num">Wt Diff (KG)</th>
+                                                            <th class="num">Acid %</th>
+                                                            <th>Stock Code</th>
+                                                            <th>Remarks</th>
+                                                        </tr></thead>
+                                                        <tbody>`;
                 data.acid_rows.forEach(a => {
                     html += `<tr>
-                                        <td>${a.sr}</td>
-                                        <td class="lft" style="font-weight:600">${esc(a.pallet_no)}</td>
-                                        <td class="num">${fmt(a.initial_weight)}</td>
-                                        <td class="num">${fmt(a.drained_weight)}</td>
-                                        <td class="num">${fmt(a.weight_difference)}</td>
-                                        <td class="num">${fmt(a.avg_acid_pct)}</td>
-                                        <td class="lft" style="font-weight:700">${esc(a.ulab_type)}</td>
-                                        <td class="lft">${esc(a.remarks)}</td>
-                                    </tr>`;
+                                                            <td>${a.sr}</td>
+                                                            <td class="lft" style="font-weight:600">${esc(a.pallet_no)}</td>
+                                                            <td class="num">${fmt(a.initial_weight)}</td>
+                                                            <td class="num">${fmt(a.drained_weight)}</td>
+                                                            <td class="num">${fmt(a.weight_difference)}</td>
+                                                            <td class="num">${fmt(a.avg_acid_pct)}</td>
+                                                            <td class="lft" style="font-weight:700">${esc(a.ulab_type)}</td>
+                                                            <td class="lft">${esc(a.remarks)}</td>
+                                                        </tr>`;
                 });
                 html += `</tbody>
-                                    <tfoot><tr>
-                                        <td colspan="2" style="text-align:right;font-size:9.5px;letter-spacing:.5px;color:var(--txtmu)">TOTAL (KG)</td>
-                                        <td class="num">${fmt(totals.initial)}</td>
-                                        <td class="num">${fmt(totals.drained)}</td>
-                                        <td class="num">${fmt(totals.wt_diff)}</td>
-                                        <td class="num"><span class="big-acid">${fmt(totals.net_avg_acid)}</span></td>
-                                        <td></td><td></td>
-                                    </tr></tfoot>
-                                </table>`;
+                                                        <tfoot><tr>
+                                                            <td colspan="2" style="text-align:right;font-size:9.5px;letter-spacing:.5px;color:var(--txtmu)">TOTAL (KG)</td>
+                                                            <td class="num">${fmt(totals.initial)}</td>
+                                                            <td class="num">${fmt(totals.drained)}</td>
+                                                            <td class="num">${fmt(totals.wt_diff)}</td>
+                                                            <td class="num"><span class="big-acid">${fmt(totals.net_avg_acid)}</span></td>
+                                                            <td></td><td></td>
+                                                        </tr></tfoot>
+                                                    </table>`;
             }
 
             document.getElementById('modalBody').innerHTML = html;
@@ -1374,6 +1395,77 @@
 
         function closeModal() {
             document.getElementById('detailModal').classList.remove('open');
+        }
+        function printDetail() {
+            const body = document.getElementById('modalBody');
+            if (!body || body.querySelector('.spinner') || !body.querySelector('.mt')) {
+                alert('Please wait until the details have loaded.');
+                return;
+            }
+
+            const title = esc(document.getElementById('modalTitle').textContent);
+            const meta = esc(document.getElementById('modalMeta').textContent);
+
+            const w = window.open('', '_blank', 'width=1000,height=800');
+            if (!w) { alert('Please allow pop-ups to print this report.'); return; }
+
+            w.document.write(`<!DOCTYPE html>
+                <html>
+                <head>
+                <meta charset="utf-8">
+                <title>${title}</title>
+                <style>
+                    @page { size: A4; margin: 12mm; }
+                    * { box-sizing: border-box; }
+                    body { font-family: Arial, Helvetica, sans-serif; color: #111; font-size: 11px; margin: 0; }
+                    .hdr { text-align: center; border-bottom: 2px solid #1a7a3a; padding-bottom: 8px; margin-bottom: 12px; }
+                    .hdr h1 { font-size: 16px; margin: 0; letter-spacing: 1px; }
+                    .hdr h2 { font-size: 13px; margin: 4px 0 0; }
+                    .hdr p  { font-size: 10.5px; color: #555; margin: 3px 0 0; }
+
+                    .mig { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 16px;
+                        border: 1px solid #999; padding: 8px 10px; margin-bottom: 14px; }
+                    .mig-item { display: flex; flex-direction: column; gap: 2px; }
+                    .mig-lbl { font-size: 8.5px; font-weight: 700; text-transform: uppercase; color: #555; letter-spacing: .5px; }
+                    .mig-val { font-size: 11.5px; font-weight: 600; }
+
+                    .msec-title { font-size: 11px; font-weight: 700; text-transform: uppercase; text-decoration: underline;
+                                text-align: center; margin: 16px 0 6px; letter-spacing: .6px; }
+
+                    .mt { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-bottom: 8px; }
+                    .mt th, .mt td { border: 1px solid #777; padding: 4px 6px; text-align: center; }
+                    .mt thead th { background: #e8f5ed; font-size: 9px; text-transform: uppercase; }
+                    .mt tfoot td { background: #e8f5ed; font-weight: 700; }
+                    .mt .lft { text-align: left; }
+                    .mt .num { text-align: right; }
+                    .mt tr { page-break-inside: avoid; }
+                    .mt thead { display: table-header-group; }
+                    .mt tfoot { display: table-row-group; }
+                    .big-acid { font-size: 13px; font-weight: 900; text-decoration: underline; }
+
+                    .sign { display: flex; justify-content: space-between; margin-top: 40px; font-size: 10.5px; }
+                    .sign div { width: 30%; border-top: 1px solid #333; padding-top: 4px; text-align: center; }
+                    .foot { margin-top: 14px; font-size: 9px; color: #777; text-align: right; }
+                </style>
+                </head>
+                <body>
+                    <div class="hdr">
+                        <h1>DUBATT BATTERY RECYCLING LLC</h1>
+                        <h2>${title}</h2>
+                        <p>${meta}</p>
+                    </div>
+                    ${body.innerHTML}
+                    <div class="sign">
+                        <div>Recorded By</div>
+                        <div>Verified By</div>
+                        <div>Supplier</div>
+                    </div>
+                    <div class="foot">Printed on ${new Date().toLocaleString()}</div>
+                </body>
+                </html>`);
+            w.document.close();
+            w.focus();
+            setTimeout(() => { w.print(); }, 300);
         }
         function closeModalOutside(e) {
             if (e.target === document.getElementById('detailModal')) closeModal();

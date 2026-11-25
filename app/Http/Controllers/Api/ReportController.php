@@ -2196,6 +2196,7 @@ class ReportController extends Controller
             'in_qty' => (float) ($r->in_qty ?? 0),
             'out_qty' => (float) ($r->out_qty ?? 0),
             'balance_qty' => (float) ($r->balance_qty ?? 0),
+            'is_cancelled' => (int) ($r->is_cancelled ?? 0),
         ]);
 
         return response()->json([
