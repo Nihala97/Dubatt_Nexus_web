@@ -141,6 +141,7 @@ class AuthController extends Controller
                     'can_create' => (bool) $p->can_create,
                     'can_edit' => (bool) $p->can_edit,
                     'can_delete' => (bool) $p->can_delete,
+                    'can_cancel' => (bool) $p->can_cancel,
                 ])
                 ->values()
                 ->toArray();

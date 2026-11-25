@@ -8,7 +8,10 @@ use App\Http\Requests\StoreReceivingRequest;
 use App\Http\Requests\UpdateReceivingRequest;
 use App\Models\Receiving;
 use App\Models\Material;
+use App\Models\AcidTesting;
+use App\Models\BbsuInputDetail;
 use App\Services\InventoryService;
+use App\Services\WorkflowService;
 use Illuminate\Support\Facades\DB;
 
 class ReceivingController extends Controller
@@ -136,7 +139,18 @@ class ReceivingController extends Controller
                     $data['lot_no'] = $this->generateNextUlabLot();
                 }
 
-                return Receiving::create($data);
+                $rec = Receiving::create($data);
+
+                WorkflowService::recordEvent(
+                    'receiving',
+                    $rec->id,
+                    $rec->lot_no,
+                    'created',
+                    'Receiving record created as Draft',
+                    auth()->id()
+                );
+
+                return $rec;
             });
 
             return response()->json([
@@ -254,10 +268,19 @@ class ReceivingController extends Controller
         if ($request->status == 1 && $oldStatus != 1) {
             $this->inventoryService->stockIn(
                 $receiving->material_id,
-                $receiving->received_qty,
+                (float) $receiving->received_qty,
                 'Receiving',
                 $receiving->id,
                 $receiving->lot_no,
+                auth()->id()
+            );
+
+            WorkflowService::recordEvent(
+                'receiving',
+                $receiving->id,
+                $receiving->lot_no,
+                'submitted',
+                'Receiving record submitted (Stock In posted)',
                 auth()->id()
             );
         } elseif ($request->status != 1 && $oldStatus == 1) {
@@ -330,6 +353,120 @@ class ReceivingController extends Controller
         return response()->json([
             'status' => 'ok',
             'data' => $lots
+        ]);
+    }
+
+    /**
+     * POST /api/receivings/{id}/cancel
+     * Cancel a submitted receiving record, reversing stock entries and reverting status to Draft (0).
+     */
+    public function cancel(Request $request, $id)
+    {
+        $request->validate([
+            'reason' => 'required|string|min:5',
+        ], [
+            'reason.required' => 'Cancellation reason is required.',
+            'reason.min' => 'Cancellation reason must be at least 5 characters.',
+        ]);
+
+        $user = auth()->user();
+        if (!WorkflowService::checkCancelPermission($user, 'receiving')) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'You do not have permission to cancel Receiving documents.',
+            ], 403);
+        }
+
+        $reason = trim($request->input('reason'));
+
+        return DB::transaction(function () use ($id, $reason, $user) {
+            $receiving = Receiving::where('id', $id)->lockForUpdate()->firstOrFail();
+
+            // 1. Only Submitted docs can be cancelled
+            if ((int) $receiving->status !== 1) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Only Submitted receiving documents can be cancelled.',
+                ], 422);
+            }
+
+            // 2. Downstream guard: Check if used by Acid Testing
+            $usedInAcidTesting = AcidTesting::where('lot_number', $receiving->lot_no)
+                ->where('is_active', true)
+                ->first();
+
+            if ($usedInAcidTesting) {
+                $acidStatus = (int) $usedInAcidTesting->status === 1 ? 'Submitted' : 'Draft';
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Cannot cancel — Lot '{$receiving->lot_no}' is already linked to an Acid Test record (#{$usedInAcidTesting->id}, status: {$acidStatus}).",
+                ], 422);
+            }
+
+            // 3. Downstream guard: Check if used by BBSU
+            $usedInBbsu = BbsuInputDetail::where('lot_no', $receiving->lot_no)
+                ->where('is_active', true)
+                ->first();
+
+            if ($usedInBbsu) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Cannot cancel — Lot '{$receiving->lot_no}' is already consumed in BBSU batch #{$usedInBbsu->bbsu_batch_id}.",
+                ], 422);
+            }
+
+            // 4. Validate stock: Reversal will take back the received_qty.
+            // Ensure material available_qty >= received_qty so balance never goes negative.
+            $material = Material::where('id', $receiving->material_id)->lockForUpdate()->first();
+            if ($material) {
+                $currentBalance = (float) $material->available_qty;
+                if ($currentBalance < (float) $receiving->received_qty) {
+                    return response()->json([
+                        'status' => 'error',
+                        'message' => "Cannot cancel — Reversal of {$receiving->received_qty} {$receiving->unit} would cause negative stock balance for '{$material->secondary_name}' (Current balance: {$currentBalance}).",
+                    ], 422);
+                }
+            }
+
+            // 5. Reverse stock transactions via InventoryService
+            $this->inventoryService->revertTransaction('Receiving', $receiving->id, $user->id);
+
+            // 6. Return status to Draft (0)
+            $receiving->update([
+                'status' => 0,
+                'updated_by' => $user->id,
+            ]);
+
+            // 7. Record cancellation event in workflow_logs
+            WorkflowService::recordEvent(
+                'receiving',
+                $receiving->id,
+                $receiving->lot_no,
+                'cancelled',
+                $reason,
+                $user->id
+            );
+
+            return response()->json([
+                'status' => 'ok',
+                'message' => 'Receiving record cancelled successfully and returned to Draft.',
+                'data' => $receiving->fresh(['supplier', 'material']),
+            ]);
+        });
+    }
+
+    /**
+     * GET /api/receivings/{id}/workflow
+     * Retrieve the workflow timeline history for this receiving record.
+     */
+    public function workflow($id)
+    {
+        $receiving = Receiving::findOrFail($id);
+        $timeline = WorkflowService::getTimeline('receiving', $receiving->id);
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => $timeline,
         ]);
     }
 }

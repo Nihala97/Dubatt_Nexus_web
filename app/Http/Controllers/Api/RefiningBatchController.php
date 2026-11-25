@@ -14,6 +14,7 @@ use App\Models\RefiningDrossSummary;
 use App\Models\Material;
 use App\Models\StockLedger;
 use App\Services\InventoryService;
+use App\Services\WorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -120,6 +121,15 @@ class RefiningBatchController extends Controller
             ]);
 
             $this->saveChildren($batch, $request, $userId);
+
+            WorkflowService::recordEvent(
+                'refining',
+                $batch->id,
+                $batch->batch_no,
+                'created',
+                'Refining batch created as Draft',
+                $userId
+            );
 
             DB::commit();
 
@@ -313,7 +323,119 @@ class RefiningBatchController extends Controller
 
         $this->processRefiningInventory($batch);
 
+        WorkflowService::recordEvent(
+            'refining',
+            $batch->id,
+            $batch->batch_no,
+            'submitted',
+            'Refining batch submitted (Raw materials and chemicals deducted, finished goods added to stock)',
+            auth()->id()
+        );
+
         return response()->json(['status' => 'ok', 'message' => 'Batch submitted and locked.']);
+    }
+
+    /**
+     * POST /api/refining/{id}/cancel
+     * Cancel a submitted refining batch, reversing submit stock entries (RawMat, Chemical, FG)
+     * and reverting status to Draft (0). Note: Dross remains as draft dross entries.
+     */
+    public function cancel(Request $request, $id): JsonResponse
+    {
+        $request->validate([
+            'reason' => 'required|string|min:5',
+        ], [
+            'reason.required' => 'Cancellation reason is required.',
+            'reason.min' => 'Cancellation reason must be at least 5 characters.',
+        ]);
+
+        $user = auth()->user();
+        if (!WorkflowService::checkCancelPermission($user, 'refining')) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'You do not have permission to cancel Refining batches.',
+            ], 403);
+        }
+
+        $reason = trim($request->input('reason'));
+
+        return DB::transaction(function () use ($id, $reason, $user) {
+            $batch = RefiningBatch::with([
+                'rawMaterials',
+                'chemicals',
+                'finishedGoodsSummary',
+                'drossSummary',
+            ])->where('id', $id)->lockForUpdate()->firstOrFail();
+
+            // 1. Only Submitted docs can be cancelled
+            if ((int) $batch->status !== 1 && $batch->status !== 'submitted') {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Only Submitted Refining batches can be cancelled.',
+                ], 422);
+            }
+
+            // 2. Stock balance guard: Reversal will reverse stockIn of Finished Goods.
+            // Check that taking back FG quantities will not cause negative stock.
+            foreach ($batch->finishedGoodsSummary as $fg) {
+                if (!$fg->material_id) continue;
+                $qty = (float) $fg->total_qty;
+                if ($qty <= 0) continue;
+
+                $material = Material::where('id', $fg->material_id)->lockForUpdate()->first();
+                if ($material) {
+                    $currentBalance = (float) $material->available_qty;
+                    if ($currentBalance < $qty) {
+                        return response()->json([
+                            'status' => 'error',
+                            'message' => "Cannot cancel — Reversal of {$qty} would cause negative stock balance for finished goods material '{$material->secondary_name}' (Current balance: {$currentBalance}).",
+                        ], 422);
+                    }
+                }
+            }
+
+            // 3. Reverse submit stock ledger transactions via InventoryService
+            $this->inventoryService->revertTransaction('Refining_RawMat', $batch->id, $user->id);
+            $this->inventoryService->revertTransaction('Refining_Chemical', $batch->id, $user->id);
+            $this->inventoryService->revertTransaction('Refining_FG', $batch->id, $user->id);
+
+            // 4. Update status back to Draft (0)
+            $batch->update([
+                'status' => 0,
+                'updated_by' => $user->id,
+            ]);
+
+            // 5. Record cancellation event in workflow_logs
+            WorkflowService::recordEvent(
+                'refining',
+                $batch->id,
+                $batch->batch_no,
+                'cancelled',
+                $reason,
+                $user->id
+            );
+
+            return response()->json([
+                'status' => 'ok',
+                'message' => 'Refining batch cancelled successfully and returned to Draft.',
+                'data' => $batch->fresh($this->eagerRelations()),
+            ]);
+        });
+    }
+
+    /**
+     * GET /api/refining/{id}/workflow
+     * Retrieve the workflow timeline history for this refining batch.
+     */
+    public function workflow($id): JsonResponse
+    {
+        $batch = RefiningBatch::findOrFail($id);
+        $timeline = WorkflowService::getTimeline('refining', $batch->id);
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => $timeline,
+        ]);
     }
 
     // ══════════════════════════════════════════════════════════════════

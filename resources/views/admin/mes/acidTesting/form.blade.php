@@ -1474,14 +1474,17 @@
     </div>
   </div>
 
+  @include('admin.mes.partials.workflow-timeline')
+
 @endsection
 
 @push('scripts')
   <script>
     // ── State ─────────────────────────────────────────────────────────
+    const BLADE_ITEM_ID = {!! isset($item_id) && $item_id ? json_encode((string)$item_id) : 'null' !!};
     const PATH_PARTS = window.location.pathname.split('/').filter(Boolean);
     const isCreate = PATH_PARTS[PATH_PARTS.length - 1] === 'create';
-    const recordId = isCreate ? null : PATH_PARTS[PATH_PARTS.length - 2];
+    const recordId = BLADE_ITEM_ID || (isCreate ? null : (PATH_PARTS[PATH_PARTS.length - 1] === 'edit' ? PATH_PARTS[PATH_PARTS.length - 2] : PATH_PARTS[PATH_PARTS.length - 1]));
     let isSubmitted = false;
     let autosaveTimer;
     let rowCount = 0;
@@ -1774,6 +1777,14 @@
         addRow();
       } else {
         await loadRecord();
+        WorkflowEngine.init({
+          moduleSlug: 'acid_testing',
+          apiPrefix: '/acid-testings',
+          docId: recordId,
+          onCancelled: (data) => {
+            updateFormMode(0);
+          }
+        });
       }
     }
     init();
@@ -2055,13 +2066,38 @@
       document.getElementById('breadcrumbTitle').textContent = 'Edit';
       document.getElementById('btnSaveLabel').textContent = 'Save Changes';
 
+      updateFormMode(data.status, data);
+    }
+
+    function updateFormMode(status, recordData = null) {
+      isSubmitted = (parseInt(status) >= 1);
       const badge = document.getElementById('statusBadge');
+      const actDiv = document.getElementById('headerActions');
+      const existingSubmit = document.getElementById('btnHeaderSubmit');
+      const existingCancel = document.getElementById('btnHeaderCancel');
+      const existingPrint = document.getElementById('btnHeaderPrint');
+      if (existingSubmit) existingSubmit.remove();
+      if (existingCancel) existingCancel.remove();
+      if (existingPrint) existingPrint.remove();
+
       if (isSubmitted) {
         badge.innerHTML = '<span class="badge-status badge-submitted">● Submitted</span>';
         setReadonly(true);
+
+        // Cancel button if user has can_cancel
+        if (typeof can === 'function' && can('acid_testing', 'can_cancel')) {
+          const cb = document.createElement('button');
+          cb.id = 'btnHeaderCancel';
+          cb.type = 'button';
+          cb.className = 'btn btn-cancel-doc btn-sm';
+          cb.innerHTML = `<svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> Cancel Document`;
+          cb.onclick = () => WorkflowEngine.openCancelModal();
+          actDiv.prepend(cb);
+        }
+
         // Show print button
-        const actDiv = document.getElementById('headerActions');
         const pb = document.createElement('a');
+        pb.id = 'btnHeaderPrint';
         pb.className = 'btn btn-outline btn-sm';
         pb.target = '_blank';
         pb.href = `{{ url('/admin/mes/acidTesting') }}/${recordId}/print`;
@@ -2069,8 +2105,10 @@
         actDiv.prepend(pb);
       } else {
         badge.innerHTML = '<span class="badge-status badge-draft">Draft</span>';
-        const actDiv = document.getElementById('headerActions');
+        setReadonly(false);
         const sb = document.createElement('button');
+        sb.id = 'btnHeaderSubmit';
+        sb.type = 'button';
         sb.className = 'btn btn-outline btn-sm';
         sb.innerHTML = `<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg> Submit`;
         sb.onclick = submitRecord;
@@ -2079,13 +2117,15 @@
       }
 
       // Initialize attachment UI (always allowed at any status)
-      attachmentsList = data.attachments || [];
-      if (!attachmentsList.length && data.attachment_path) {
-        attachmentsList = [{
-          id: 0,
-          file_path: data.attachment_path,
-          file_name: data.attachment_name || 'Attached Document',
-        }];
+      if (recordData) {
+        attachmentsList = recordData.attachments || [];
+        if (!attachmentsList.length && recordData.attachment_path) {
+          attachmentsList = [{
+            id: 0,
+            file_path: recordData.attachment_path,
+            file_name: recordData.attachment_name || 'Attached Document',
+          }];
+        }
       }
       renderAttachmentUI();
     }

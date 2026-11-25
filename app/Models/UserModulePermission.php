@@ -13,6 +13,7 @@ class UserModulePermission extends Model
         'can_create',
         'can_edit',
         'can_delete',
+        'can_cancel',
         'granted_by',
     ];
 
@@ -21,6 +22,7 @@ class UserModulePermission extends Model
         'can_create' => 'boolean',
         'can_edit'   => 'boolean',
         'can_delete' => 'boolean',
+        'can_cancel' => 'boolean',
     ];
 
     public function user()

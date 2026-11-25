@@ -1323,10 +1323,9 @@
     <!-- ═══════════════════════════════════════
                                          STICKY FOOTER ACTIONS
                                     ════════════════════════════════════════ -->
-    <div class="form-actions">
+    <div class="form-actions" id="formActions">
         <a href="{{ route('admin.mes.bbsu.index') }}" class="btn btn-outline btn-sm">Cancel</a>
-        <div style="display:flex;gap:10px;align-items:center;">
-            {{-- Save Draft button — shown ONLY on CREATE page --}}
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
             <button type="button" class="btn btn-primary btn-sm" id="btnSave" style="display:none;" onclick="saveForm()">
                 <svg viewBox="0 0 24 24">
                     <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v14a2 2 0 0 1-2 2z" />
@@ -1336,16 +1335,27 @@
                 <span id="btnSaveLabel">Save</span>
             </button>
 
-            {{-- Submit button — shown ONLY on EDIT page (draft status) --}}
-            <button type="button" class="btn btn-submit btn-sm" id="btnSubmit" style="display:none;"
+            <button type="button" class="btn btn-outline btn-sm" id="btnSubmit" style="display:none;"
                 onclick="submitBatch()">
                 <svg viewBox="0 0 24 24">
                     <polyline points="20 6 9 17 4 12" />
                 </svg>
                 Submit &amp; Lock
             </button>
+
+            <button type="button" class="btn btn-cancel-doc btn-sm" id="btnCancelBatch" style="display:none;"
+                onclick="WorkflowEngine.openCancelModal()">
+                <svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="15" y1="9" x2="9" y2="15"/>
+                    <line x1="9" y1="9" x2="15" y2="15"/>
+                </svg>
+                Cancel Document
+            </button>
         </div>
     </div>
+
+    @include('admin.mes.partials.workflow-timeline')
 
     <!-- ═══════════════════════════════════════
                                          QTY POPUP MODAL
@@ -1469,9 +1479,9 @@
 
                 await loadOutputMaterials();   // fetch names/stock codes from DB first
                 buildOutputTable();
-                await loadLots();
 
                 if (isCreate) {
+                    await loadLots();
                     await generateDocNo();
                     addInputRow();
                     updatePageUI('new', null);
@@ -2339,6 +2349,15 @@
                     currentBatchId = data.id;
                     updatePageUI(data.status, data);
 
+                    WorkflowEngine.init({
+                        moduleSlug: 'bbsu',
+                        apiPrefix: '/bbsu-batches',
+                        docId: currentBatchId,
+                        onCancelled: (resp) => {
+                            updatePageUI(0, resp.data || {});
+                        }
+                    });
+
                 } catch (e) {
                     showAlert('Error loading record: ' + e.message, 'error');
                 }
@@ -2360,23 +2379,39 @@
                 else { pill.textContent = 'Submitted'; pill.className = 'status-pill pill-submitted'; }
 
                 // Locked banner
-                if (isLocked) document.getElementById('lockedBanner').classList.add('show');
+                if (isLocked) {
+                    document.getElementById('lockedBanner').classList.add('show');
+                } else {
+                    document.getElementById('lockedBanner').classList.remove('show');
+                }
 
                 // ── Button visibility rules ──────────────────────────────────
                 // CREATE page  → Show "Save Draft" only
                 // EDIT page    → Show "Submit & Lock" and "Save Draft"
-                // SUBMITTED    → No buttons
+                // SUBMITTED    → Show "Cancel" only if user has can_cancel
                 document.getElementById('btnSave').style.display = (isNew || isDraft) ? '' : 'none';
                 document.getElementById('btnSubmit').style.display = isDraft ? '' : 'none';
 
+                const cancelBtn = document.getElementById('btnCancelBatch');
+                if (cancelBtn) {
+                    const hasCancelPerm = (typeof can === 'function' && can('bbsu', 'can_cancel'));
+                    cancelBtn.style.display = (isSubmitted && hasCancelPerm) ? '' : 'none';
+                }
+
                 // Add row button / lock inputs when submitted
+                const aw = document.getElementById('addRowWrap');
                 if (isLocked) {
-                    const aw = document.getElementById('addRowWrap');
                     if (aw) aw.style.display = 'none';
                     // Hide delete buttons when locked
                     document.querySelectorAll('.delete-btn').forEach(el => el.style.display = 'none');
                     document.querySelectorAll('input, select, button.qty-btn, button.btn-add, button.delete-btn').forEach(el => {
                         el.setAttribute('disabled', true);
+                    });
+                } else {
+                    if (aw) aw.style.display = '';
+                    document.querySelectorAll('.delete-btn').forEach(el => el.style.display = '');
+                    document.querySelectorAll('input, select, button.qty-btn, button.btn-add, button.delete-btn').forEach(el => {
+                        el.removeAttribute('disabled');
                     });
                 }
 

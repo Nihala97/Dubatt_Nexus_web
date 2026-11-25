@@ -11,7 +11,10 @@ use App\Models\SmeltingTemperatureRecord;
 use App\Models\SmeltingOutputBlock;
 use App\Models\Material;
 use App\Models\StockLedger;
+use App\Models\RefiningRawMaterial;
+use App\Models\RefiningChemical;
 use App\Services\InventoryService;
+use App\Services\WorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -198,6 +201,15 @@ class SmeltingBatchController extends Controller
 
             $this->saveChildren($batch, $request, $userId);
 
+            WorkflowService::recordEvent(
+                'smelting',
+                $batch->id,
+                $batch->batch_no,
+                'created',
+                'Smelting batch created as Draft',
+                $userId
+            );
+
             DB::commit();
 
             return response()->json([
@@ -368,6 +380,15 @@ class SmeltingBatchController extends Controller
 
         $this->processSmeltingInventory($batch);
 
+        WorkflowService::recordEvent(
+            'smelting',
+            $batch->id,
+            $batch->batch_no,
+            'submitted',
+            'Smelting batch submitted (Raw materials and flux chemicals deducted, output added)',
+            auth()->id()
+        );
+
         return response()->json(['status' => 'ok', 'message' => 'Batch submitted and locked.']);
     }
     public function updateStatus(Request $request, $id)
@@ -394,6 +415,15 @@ class SmeltingBatchController extends Controller
 
         if ($request->status == 1 && $oldStatus != 1) {
             $this->processSmeltingInventory($batch);
+
+            WorkflowService::recordEvent(
+                'smelting',
+                $batch->id,
+                $batch->batch_no,
+                'submitted',
+                'Smelting batch submitted (Raw materials and flux chemicals deducted, output added)',
+                auth()->id()
+            );
         } elseif ($request->status != 1 && $oldStatus == 1) {
             $this->inventoryService->revertTransaction('Smelting', $batch->id, auth()->id());
         }
@@ -402,6 +432,128 @@ class SmeltingBatchController extends Controller
             'status' => 'ok',
             'message' => 'Status updated successfully.',
             'data' => ['status' => $batch->status],
+        ]);
+    }
+
+    /**
+     * POST /api/smelting-batches/{id}/cancel
+     * Cancel a submitted smelting batch, reversing stock entries and reverting status to Draft (0).
+     */
+    public function cancel(Request $request, $id): JsonResponse
+    {
+        $request->validate([
+            'reason' => 'required|string|min:5',
+        ], [
+            'reason.required' => 'Cancellation reason is required.',
+            'reason.min' => 'Cancellation reason must be at least 5 characters.',
+        ]);
+
+        $user = auth()->user();
+        if (!WorkflowService::checkCancelPermission($user, 'smelting')) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'You do not have permission to cancel Smelting batches.',
+            ], 403);
+        }
+
+        $reason = trim($request->input('reason'));
+
+        return DB::transaction(function () use ($id, $reason, $user) {
+            $batch = SmeltingBatch::with(['rawMaterials', 'fluxChemicals'])->where('id', $id)->lockForUpdate()->firstOrFail();
+
+            // 1. Only Submitted docs can be cancelled
+            if ((int) $batch->status !== 1) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Only Submitted Smelting batches can be cancelled.',
+                ], 422);
+            }
+
+            // 2. Downstream guard: Check if consumed in Refining batch
+            $usedInRefiningRM = RefiningRawMaterial::where(function ($q) use ($batch) {
+                $q->where('smelting_batch_id', $batch->id)
+                    ->orWhere('smelting_batch_no', $batch->batch_no);
+            })->first();
+
+            if ($usedInRefiningRM) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Cannot cancel — Smelting batch '{$batch->batch_no}' has already been consumed as raw material in Refining batch #{$usedInRefiningRM->refining_batch_id}.",
+                ], 422);
+            }
+
+            $usedInRefiningChem = RefiningChemical::where(function ($q) use ($batch) {
+                $q->where('smelting_batch_id', $batch->id)
+                    ->orWhere('smelting_batch_no', $batch->batch_no);
+            })->first();
+
+            if ($usedInRefiningChem) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Cannot cancel — Smelting batch '{$batch->batch_no}' has already been consumed as chemical in Refining batch #{$usedInRefiningChem->refining_batch_id}.",
+                ], 422);
+            }
+
+            // 3. Stock balance guard: Reversal will reverse stockIn of output_material.
+            if ($batch->output_qty > 0 && $batch->output_material) {
+                $material = null;
+                if (is_numeric($batch->output_material)) {
+                    $material = Material::where('id', $batch->output_material)->lockForUpdate()->first();
+                }
+                if (!$material) {
+                    $material = Material::where('material_name', $batch->output_material)->lockForUpdate()->first();
+                }
+
+                if ($material) {
+                    $currentBalance = (float) $material->available_qty;
+                    if ($currentBalance < (float) $batch->output_qty) {
+                        return response()->json([
+                            'status' => 'error',
+                            'message' => "Cannot cancel — Reversal of {$batch->output_qty} would cause negative stock balance for output material '{$material->secondary_name}' (Current balance: {$currentBalance}).",
+                        ], 422);
+                    }
+                }
+            }
+
+            // 4. Reverse stock ledger transactions via InventoryService
+            $this->inventoryService->revertTransaction('Smelting', $batch->id, $user->id);
+
+            // 5. Update status back to Draft (0)
+            $batch->update([
+                'status' => 0,
+                'updated_by' => $user->id,
+            ]);
+
+            // 6. Record cancellation event in workflow_logs
+            WorkflowService::recordEvent(
+                'smelting',
+                $batch->id,
+                $batch->batch_no,
+                'cancelled',
+                $reason,
+                $user->id
+            );
+
+            return response()->json([
+                'status' => 'ok',
+                'message' => 'Smelting batch cancelled successfully and returned to Draft.',
+                'data' => $batch->fresh(['rawMaterials', 'fluxChemicals']),
+            ]);
+        });
+    }
+
+    /**
+     * GET /api/smelting-batches/{id}/workflow
+     * Retrieve the workflow timeline history for this Smelting batch.
+     */
+    public function workflow($id): JsonResponse
+    {
+        $batch = SmeltingBatch::findOrFail($id);
+        $timeline = WorkflowService::getTimeline('smelting', $batch->id);
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => $timeline,
         ]);
     }
 

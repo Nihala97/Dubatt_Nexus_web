@@ -798,7 +798,7 @@
             </div>
 
             <div class="form-actions" id="formActions">
-                <a href="{{ route('admin.mes.receiving.index') }}" class="btn btn-outline btn-sm">Cancel</a>
+                <a href="{{ route('admin.mes.receiving.index') }}" class="btn btn-outline btn-sm">Back</a>
                 <div style="display:flex;gap:10px;align-items:center;">
                     <span id="autosaveStatus" style="font-size:12px;color:var(--text-muted);display:none;"></span>
                     <button type="button" class="btn btn-primary btn-sm" id="btnSave" onclick="saveForm()">
@@ -813,6 +813,8 @@
                 </div>
             </div>
 
+            @include('admin.mes.partials.workflow-timeline')
+
         </div>{{-- /formContainer --}}
     </div>
 
@@ -821,9 +823,10 @@
 @push('scripts')
     <script>
         // ── Determine if this is create or edit ───────────────────────────
+        const BLADE_ITEM_ID = {!! isset($item_id) && $item_id ? json_encode((string)$item_id) : 'null' !!};
         const PATH_PARTS = window.location.pathname.split('/').filter(Boolean);
         const isCreate = PATH_PARTS[PATH_PARTS.length - 1] === 'create';
-        const recordId = isCreate ? null : PATH_PARTS[PATH_PARTS.length - 2];
+        const recordId = BLADE_ITEM_ID || (isCreate ? null : (PATH_PARTS[PATH_PARTS.length - 1] === 'edit' ? PATH_PARTS[PATH_PARTS.length - 2] : PATH_PARTS[PATH_PARTS.length - 1]));
 
         let isSubmitted = false;
         let autosaveTimer;
@@ -1166,19 +1169,54 @@
             document.getElementById('breadcrumbTitle').textContent = 'Edit Receiving';
             document.getElementById('btnSaveLabel').textContent = 'Save Draft';
 
+            updateFormMode(data.status);
+        }
+
+        function updateFormMode(status) {
+            isSubmitted = (parseInt(status) === 1);
+            const actionsDiv = document.getElementById('headerActions');
+            const existingSubmit = document.getElementById('btnHeaderSubmit');
+            const existingCancel = document.getElementById('btnHeaderCancel');
+            if (existingSubmit) existingSubmit.remove();
+            if (existingCancel) existingCancel.remove();
+
             if (isSubmitted) {
                 document.getElementById('statusBadge').innerHTML =
                     '<div class="status-badge submitted">Status: Submitted</div>';
                 setReadonly(true);
+
+                // Show Cancel only if user has can_cancel permission (or admin)
+                if (typeof can === 'function' && can('receiving', 'can_cancel')) {
+                    const cancelBtn = document.createElement('button');
+                    cancelBtn.id = 'btnHeaderCancel';
+                    cancelBtn.type = 'button';
+                    cancelBtn.className = 'btn btn-cancel-doc btn-sm';
+                    cancelBtn.innerHTML = `<svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> Cancel Document`;
+                    cancelBtn.onclick = () => WorkflowEngine.openCancelModal();
+                    actionsDiv.prepend(cancelBtn);
+                }
             } else {
                 document.getElementById('statusBadge').innerHTML =
                     '<div class="status-badge draft">Status: Draft</div>';
-                const actionsDiv = document.getElementById('headerActions');
+                setReadonly(false);
+
+                // Re-apply ULAB read-only styling if needed
+                const isUlab = isSelectedMaterialUlab();
+                if (isUlab) {
+                    const lotInput = document.getElementById('lot_no');
+                    lotInput.readOnly = true;
+                    lotInput.style.backgroundColor = '#eef6f1';
+                    lotInput.style.cursor = 'default';
+                }
+
                 const submitBtn = document.createElement('button');
+                submitBtn.id = 'btnHeaderSubmit';
+                submitBtn.type = 'button';
                 submitBtn.className = 'btn btn-outline btn-sm';
                 submitBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> Submit Record`;
                 submitBtn.onclick = submitRecord;
                 actionsDiv.prepend(submitBtn);
+
                 setupAutosave();
             }
         }
@@ -1288,6 +1326,14 @@
                 document.getElementById('btnSaveLabel').textContent = 'Create Record';
             } else {
                 await loadRecord();
+                WorkflowEngine.init({
+                    moduleSlug: 'receiving',
+                    apiPrefix: '/receivings',
+                    docId: recordId,
+                    onCancelled: (data) => {
+                        updateFormMode(0);
+                    }
+                });
             }
 
             document.getElementById('loadingSkeleton').style.display = 'none';

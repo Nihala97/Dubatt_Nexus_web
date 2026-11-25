@@ -55,8 +55,13 @@ class User extends Authenticatable
     // ─── Module Access Logic (FIXED) ───────────────────────────────
     public function canAccessModule(string $moduleSlug, string $action = 'can_view'): bool
     {
-        // ✅ ADMIN / MANAGEMENT → FULL ACCESS (NO DB CHECK)
-        if ($this->isAdmin() || $this->isManagement()) {
+        // ✅ ADMIN → FULL ACCESS (NO DB CHECK)
+        // If action is can_cancel, ONLY admin has automatic bypass (management requires permission check)
+        if ($this->isAdmin()) {
+            return true;
+        }
+
+        if ($this->isManagement() && $action !== 'can_cancel') {
             return true;
         }
 
@@ -65,7 +70,7 @@ class User extends Authenticatable
             return false;
         }
 
-        // ✅ Normal users → check permissions
+        // ✅ Normal users (and management for can_cancel) → check permissions
         return $this->modulePermissions()
             ->whereHas('module', function ($q) use ($moduleSlug) {
                 $q->where('slug', $moduleSlug)

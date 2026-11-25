@@ -102,6 +102,11 @@ Route::middleware('auth:sanctum')->group(function () {
           Route::patch('/{id}/status', [ReceivingController::class, 'updateStatus'])
                ->middleware('module:receiving,can_edit');
 
+          Route::post('/{id}/cancel', [ReceivingController::class, 'cancel'])
+               ->middleware('module:receiving,can_cancel');
+
+          Route::get('/{id}/workflow', [ReceivingController::class, 'workflow']);
+
           Route::delete('/{id}', [ReceivingController::class, 'destroy'])
                ->middleware('module:receiving,can_delete');
      });
@@ -130,6 +135,9 @@ Route::middleware('auth:sanctum')->group(function () {
                ->middleware('module:acid_testing,can_edit');
           Route::patch('/{id}/status', [AcidTestingController::class, 'updateStatus'])
                ->middleware('module:acid_testing,can_edit');
+          Route::post('/{id}/cancel', [AcidTestingController::class, 'cancel'])
+               ->middleware('module:acid_testing,can_cancel');
+          Route::get('/{id}/workflow', [AcidTestingController::class, 'workflow']);
           Route::delete('/{id}', [AcidTestingController::class, 'destroy'])
                ->middleware('module:acid_testing,can_delete');
           // ── Attachment (no status restriction — available at any status) ──
@@ -155,6 +163,8 @@ Route::middleware('auth:sanctum')->group(function () {
           Route::get('/reports/acid-summary', [BbsuBatchController::class, 'acidSummary']);
           Route::get('/output-material-info', [BbsuBatchController::class, 'outputMaterialInfo']);
           Route::post('/{id}/submit', [BbsuBatchController::class, 'submit'])->middleware('module:bbsu,can_edit');
+          Route::post('/{id}/cancel', [BbsuBatchController::class, 'cancel'])->middleware('module:bbsu,can_cancel');
+          Route::get('/{id}/workflow', [BbsuBatchController::class, 'workflow']);
           Route::get('/{bbsu_batch}', [BbsuBatchController::class, 'show']);
           Route::put('/{bbsu_batch}', [BbsuBatchController::class, 'update'])->middleware('module:bbsu,can_edit');
           Route::delete('/{bbsu_batch}', [BbsuBatchController::class, 'destroy'])->middleware('module:bbsu,can_delete');
@@ -178,6 +188,8 @@ Route::middleware('auth:sanctum')->group(function () {
           Route::delete('/{id}', [SmeltingBatchController::class, 'destroy']);
           Route::post('/{id}/autosave', [SmeltingBatchController::class, 'autosave']);
           Route::post('/{id}/submit', [SmeltingBatchController::class, 'submit']);
+          Route::post('/{id}/cancel', [SmeltingBatchController::class, 'cancel'])->middleware('module:smelting,can_cancel');
+          Route::get('/{id}/workflow', [SmeltingBatchController::class, 'workflow']);
           Route::patch('/{id}/status', [SmeltingBatchController::class, 'updateStatus'])->middleware('module:smelting,can_edit');
      });
 
@@ -197,6 +209,8 @@ Route::middleware('auth:sanctum')->group(function () {
           Route::put('/{id}', [RefiningBatchController::class, 'update']);
           Route::post('/{id}/autosave', [RefiningBatchController::class, 'autosave']);
           Route::post('/{id}/submit', [RefiningBatchController::class, 'submit']);
+          Route::post('/{id}/cancel', [RefiningBatchController::class, 'cancel'])->middleware('module:refining,can_cancel');
+          Route::get('/{id}/workflow', [RefiningBatchController::class, 'workflow']);
           Route::delete('/{id}', [RefiningBatchController::class, 'destroy']);
      });
      Route::prefix('material')->group(function () {

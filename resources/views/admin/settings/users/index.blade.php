@@ -231,9 +231,16 @@
                     form dropdowns work — without giving them create/edit access to master records.
                 </div>
                 <div id="permGridWrap">
-                    <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
+                    <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;align-items:center;">
                         <button class="btn btn-outline btn-xs" onclick="checkAll(true)">Check All</button>
                         <button class="btn btn-outline btn-xs" onclick="checkAll(false)">Uncheck All</button>
+                        <span style="font-size:11px;color:var(--txtmu);margin:0 4px;">|</span>
+                        <span style="font-size:11px;color:var(--txtmu);font-weight:600;">Toggle Col:</span>
+                        <button class="btn btn-outline btn-xs" onclick="toggleColumn('view')">View</button>
+                        <button class="btn btn-outline btn-xs" onclick="toggleColumn('create')">Create</button>
+                        <button class="btn btn-outline btn-xs" onclick="toggleColumn('edit')">Edit</button>
+                        <button class="btn btn-outline btn-xs" onclick="toggleColumn('delete')">Delete</button>
+                        <button class="btn btn-outline btn-xs" onclick="toggleColumn('cancel')">Cancel</button>
                     </div>
                     <div id="permGrid"></div>
                 </div>
@@ -418,18 +425,23 @@
         renderPermGrid(Array.isArray(data) ? data : []);
     }
 
-    function renderPermGrid(perms) {
+        function renderPermGrid(perms) {
         const map = {}; perms.forEach(p => { map[p.module_id] = p; });
         const groups = {};
         allModules.forEach(m => { const g = m.group || 'Other'; if (!groups[g]) groups[g] = []; groups[g].push(m); });
         const grid = document.getElementById('permGrid');
-        if (!allModules.length) { grid.innerHTML = '<div style="text-align:center;padding:24px;color:var(--txtmu)">No modules configured. Go to Settings → Modules.</div>'; return; }
+        if (!allModules.length) { grid.innerHTML = '<div style="text-align:center;padding:24px;color:var(--txtmu)">No modules configured. Go to Settings — Modules.</div>'; return; }
         grid.innerHTML = Object.entries(groups).map(([g, mods]) =>
             '<div class="perm-group-label">'+esc(g)+'</div>'
             + mods.map(m => {
                 const p = map[m.id] || {};
-                return '<div class="perm-module"><div class="perm-module-name">'+esc(m.name)+'</div><div class="perm-checks">'
-                    + ['view','create','edit','delete'].map(a =>
+                return '<div class="perm-module">'
+                    + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
+                    + '<div class="perm-module-name" style="margin-bottom:0;">'+esc(m.name)+'</div>'
+                    + '<button type="button" class="btn btn-outline btn-xs" style="padding:2px 7px;font-size:10.5px;" onclick="toggleRow('+m.id+')">Select Row</button>'
+                    + '</div>'
+                    + '<div class="perm-checks">'
+                    + ['view','create','edit','delete','cancel'].map(a =>
                         '<label class="perm-check"><input type="checkbox" data-mid="'+m.id+'" data-act="'+a+'" '+(p['can_'+a]?'checked':'')+'>'+a.charAt(0).toUpperCase()+a.slice(1)+'</label>'
                     ).join('') + '</div></div>';
             }).join('')
@@ -438,13 +450,25 @@
 
     function checkAll(v) { document.querySelectorAll('#permGrid input[type=checkbox]').forEach(c => c.checked = v); }
 
+    function toggleRow(mid) {
+        const boxes = document.querySelectorAll('#permGrid input[type=checkbox][data-mid="'+mid+'"]');
+        const anyUnchecked = Array.from(boxes).some(c => !c.checked);
+        boxes.forEach(c => c.checked = anyUnchecked);
+    }
+
+    function toggleColumn(act) {
+        const boxes = document.querySelectorAll('#permGrid input[type=checkbox][data-act="'+act+'"]');
+        const anyUnchecked = Array.from(boxes).some(c => !c.checked);
+        boxes.forEach(c => c.checked = anyUnchecked);
+    }
+
     async function savePermissions() {
         const btn = document.getElementById('permSaveBtn');
         btn.disabled = true; btn.textContent = 'Saving…';
         const modMap = {};
         document.querySelectorAll('#permGrid input[type=checkbox]').forEach(c => {
             const mid = +c.dataset.mid, act = c.dataset.act;
-            if (!modMap[mid]) modMap[mid] = {module_id:mid,can_view:false,can_create:false,can_edit:false,can_delete:false};
+            if (!modMap[mid]) modMap[mid] = {module_id:mid,can_view:false,can_create:false,can_edit:false,can_delete:false,can_cancel:false};
             modMap[mid]['can_'+act] = c.checked;
         });
         const res = await apiFetch('/admin/users/'+permUserId+'/permissions', {method:'PUT', body:JSON.stringify({permissions:Object.values(modMap)})});

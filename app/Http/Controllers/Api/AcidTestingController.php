@@ -11,8 +11,11 @@ use App\Models\AcidStockCondition;
 use App\Models\Company;
 use App\Models\Receiving;
 use App\Models\Material;
+use App\Models\BbsuInputDetail;
 use App\Services\InventoryService;
+use App\Services\WorkflowService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 
 class AcidTestingController extends Controller
@@ -268,6 +271,15 @@ class AcidTestingController extends Controller
         Receiving::where('lot_no', $request->lot_number)
             ->update(['status' => 2, 'updated_by' => auth()->id()]);
 
+        WorkflowService::recordEvent(
+            'acid_testing',
+            $header->id,
+            $header->lot_number,
+            'created',
+            'Acid test record created as Draft',
+            auth()->id()
+        );
+
         return response()->json([
             'status' => 'ok',
             'message' => 'Acid test saved successfully.',
@@ -406,7 +418,9 @@ class AcidTestingController extends Controller
             // Build a map: materialKey → total net_weight
             $grouped = [];
             foreach ($activeDetails as $row) {
-                $isAcidRow = ((string) $row->ulab_type === '5' || (float) $row->avg_acid_pct > 0 || in_array((string) $row->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052']));
+                $ulabStr = (string) $row->ulab_type;
+                // 1000025 is USED TRACTION BATTERY, which has acid readings but stays in its own Traction category
+                $isAcidRow = ($ulabStr !== '1000025') && ($ulabStr === '5' || (float) $row->avg_acid_pct > 0 || in_array($ulabStr, ['1000001', '1000002', '1000003', '1000022', '1000052']));
                 $key = $isAcidRow
                     ? ($batchAcidCondition?->stock_code ?? $row->stock_code ?? $row->ulab_type)
                     : ($row->stock_code ?? $row->ulab_type);
@@ -439,6 +453,15 @@ class AcidTestingController extends Controller
                     auth()->id()
                 );
             }
+
+            WorkflowService::recordEvent(
+                'acid_testing',
+                $header->id,
+                $header->lot_number,
+                'submitted',
+                'Acid test submitted (Raw material deducted, sorted outputs added to stock)',
+                auth()->id()
+            );
 
             // ── Un-submitting (submitted → draft/other) ───────────────
         } elseif ($newStatus !== 1 && $oldStatus === 1) {
@@ -477,6 +500,129 @@ class AcidTestingController extends Controller
         $header->delete();
 
         return response()->json(['status' => 'ok', 'message' => 'Deleted successfully.']);
+    }
+
+    /**
+     * POST /api/acid-testings/{id}/cancel
+     * Cancel a submitted Acid Test record, reverting stock and returning status to Draft (0).
+     */
+    public function cancel(Request $request, $id)
+    {
+        $request->validate([
+            'reason' => 'required|string|min:5',
+        ], [
+            'reason.required' => 'Cancellation reason is required.',
+            'reason.min' => 'Cancellation reason must be at least 5 characters.',
+        ]);
+
+        $user = auth()->user();
+        if (!WorkflowService::checkCancelPermission($user, 'acid_testing')) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'You do not have permission to cancel Acid Test documents.',
+            ], 403);
+        }
+
+        $reason = trim($request->input('reason'));
+
+        return DB::transaction(function () use ($id, $reason, $user) {
+            $header = AcidTesting::with('details')->where('id', $id)->lockForUpdate()->firstOrFail();
+
+            // 1. Only Submitted docs can be cancelled
+            if ((int) $header->status !== 1) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Only Submitted acid test documents can be cancelled.',
+                ], 422);
+            }
+
+            // 2. Downstream guard: Check if consumed in BBSU
+            $usedInBbsu = BbsuInputDetail::where('lot_no', $header->lot_number)
+                ->where('is_active', true)
+                ->first();
+
+            if ($usedInBbsu) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Cannot cancel — Lot '{$header->lot_number}' has already been consumed in BBSU batch #{$usedInBbsu->bbsu_batch_id}.",
+                ], 422);
+            }
+
+            // 3. Downstream stock guard: Reversal will reverse stockIn of sorted output materials.
+            // Verify that deducting these quantities will not cause negative balances.
+            $activeDetails = $header->details->where('is_active', 1);
+            $batchAcidCondition = $this->resolveCondition((float) $header->net_avg_acid_pct);
+
+            $groupedOutputs = [];
+            foreach ($activeDetails as $detail) {
+                $isAcid = (bool) $detail->is_acid;
+                $key = null;
+                if ($isAcid) {
+                    $key = $batchAcidCondition?->stock_code ?? $detail->stock_code;
+                } else {
+                    $key = $detail->ulab_type ?: $detail->stock_code;
+                }
+                if (!$key) continue;
+                $netWt = (float) $detail->net_weight;
+                if ($netWt <= 0) continue;
+                $groupedOutputs[$key] = ($groupedOutputs[$key] ?? 0.0) + $netWt;
+            }
+
+            foreach ($groupedOutputs as $materialKey => $totalNetWeight) {
+                $material = Material::where('stock_code', $materialKey)->lockForUpdate()->first()
+                    ?? Material::where('material_code', $materialKey)->lockForUpdate()->first();
+
+                if ($material) {
+                    $currentBalance = (float) $material->available_qty;
+                    if ($currentBalance < $totalNetWeight) {
+                        return response()->json([
+                            'status' => 'error',
+                            'message' => "Cannot cancel — Reversal of {$totalNetWeight} KG would cause negative stock balance for output material '{$material->secondary_name}' (Current balance: {$currentBalance}).",
+                        ], 422);
+                    }
+                }
+            }
+
+            // 4. Reverse stock ledger transactions via InventoryService
+            $this->inventoryService->revertTransaction('AcidTesting', $header->id, $user->id);
+
+            // 5. Update status back to Draft (0)
+            $header->update([
+                'status' => 0,
+                'updated_by' => $user->id,
+            ]);
+
+            // 6. Record cancellation event in workflow_logs
+            WorkflowService::recordEvent(
+                'acid_testing',
+                $header->id,
+                $header->lot_number,
+                'cancelled',
+                $reason,
+                $user->id
+            );
+
+            return response()->json([
+                'status' => 'ok',
+                'message' => 'Acid test record cancelled successfully and returned to Draft.',
+                'data' => $header->fresh(['supplier', 'details']),
+            ]);
+        });
+    }
+
+    /**
+     * GET /api/acid-testings/{id}/workflow
+     * Retrieve the workflow timeline history for this acid testing record.
+     */
+    public function workflow($id)
+    {
+        $header = AcidTesting::findOrFail($id);
+        $timeline = WorkflowService::getTimeline('acid_testing', $header->id);
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => $timeline,
+        ]);
     }
 
     // ─────────────────────────────────────────────────────────────

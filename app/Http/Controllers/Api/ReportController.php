@@ -1875,7 +1875,7 @@ class ReportController extends Controller
         $pots = \App\Models\RefiningBatch::where('is_active', 1)
             ->whereNotNull('pot_no')->distinct()->orderBy('pot_no')->pluck('pot_no');
 
-        $materials = \App\Models\Material::where('is_active', 1)
+        $materials = Material::where('is_active', 1)
             ->orderBy('material_name')
             ->get(['id', 'material_name', 'secondary_name'])
             ->map(fn($m) => [
@@ -2266,9 +2266,9 @@ class ReportController extends Controller
 
         // Date of Arrival = receiving receipt date (fallback: receiving created date, then test date)
         $arrival = "COALESCE(
-            (SELECT r.receipt_date FROM receivings r WHERE r.lot_no = acid_test_header.lot_number ORDER BY r.id LIMIT 1),
-            (SELECT DATE(r2.created_at) FROM receivings r2 WHERE r2.lot_no = acid_test_header.lot_number ORDER BY r2.id LIMIT 1),
-            acid_test_header.test_date)";
+        (SELECT r.receipt_date FROM receivings r WHERE r.lot_no = acid_test_header.lot_number ORDER BY r.id LIMIT 1),
+        (SELECT DATE(r2.created_at) FROM receivings r2 WHERE r2.lot_no = acid_test_header.lot_number ORDER BY r2.id LIMIT 1),
+        acid_test_header.test_date)";
 
         $acidOps = ['lte' => '<=', 'gte' => '>=', 'lt' => '<', 'gt' => '>', 'eq' => '='];
         $acidOp = $acidOps[$request->acid_op] ?? '<=';
@@ -2289,10 +2289,15 @@ class ReportController extends Controller
         // ── Category columns come from the Acid Stock Conditions master ──
         $allConditions = AcidStockCondition::where('is_active', true)->get();
 
-        // Ranged (acid %) conditions first, ascending by min %  — same rule used by AcidTestingController::resolveCondition
+        // Ranged (acid %) conditions: ascending by min %, then by max % (max 0 = open-ended, goes last).
+        // Deterministic order so a 0.5% lot always lands in "below 1%" and not "below 2%".
         $ranged = $allConditions
             ->filter(fn($c) => (float) $c->min_pct > 0 || (float) $c->max_pct > 0)
-            ->sortBy(fn($c) => (float) $c->min_pct)
+            ->sortBy(function ($c) {
+                $min = (float) $c->min_pct;
+                $max = (float) $c->max_pct > 0 ? (float) $c->max_pct : 999999;
+                return sprintf('%012.4f-%012.4f', $min, $max);
+            })
             ->values();
 
         // Then the non-range categories in a fixed order
@@ -2385,8 +2390,8 @@ class ReportController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    // GET /api/reports/acid-category-breakdown/filters
-    // ─────────────────────────────────────────────────────────────
+// GET /api/reports/acid-category-breakdown/filters
+// ─────────────────────────────────────────────────────────────
     public function acidCategoryBreakdownFilters()
     {
         $supplierIds = AcidTesting::where('is_active', true)
@@ -2404,8 +2409,10 @@ class ReportController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    // PRIVATE: same range rule as AcidTestingController::resolveCondition
-    // ─────────────────────────────────────────────────────────────
+// PRIVATE: same range rule as AcidTestingController::resolveCondition
+// $ranged must be sorted by min_pct, then max_pct (see above).
+// pct = 0 is valid: it matches the range that starts at 0 (ULAB - DRY below 1%).
+// ─────────────────────────────────────────────────────────────
     private function acidCategoryResolve($ranged, float $pct)
     {
         foreach ($ranged as $c) {
@@ -2424,12 +2431,13 @@ class ReportController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    // PRIVATE: net weight per category for each lot.
-    // Mirrors the stock-IN posting in AcidTestingController::updateStatus():
-    //   • acid pallets (type 5 / pallets with acid readings) → the lot's
-    //     acid category, resolved from the lot's net average acid %
-    //   • all other pallets → their own stock code (gel, traction, MC, industrial…)
-    // ─────────────────────────────────────────────────────────────
+// PRIVATE: net weight per category for each lot.
+// Mirrors the stock-IN posting in AcidTestingController::updateStatus():
+//   • acid pallets (ULAB type / pallets with acid readings) → the lot's
+//     acid category, resolved from the lot's net average acid %
+//     (INCLUDING 0% → "ULAB - DRY (acid content below 1%)")
+//   • all other pallets → their own stock code (gel, traction, MC, industrial…)
+// ─────────────────────────────────────────────────────────────
     private function acidCategoryBuild($headers, $ranged, array $validCodes): array
     {
         $out = [];
@@ -2439,10 +2447,11 @@ class ReportController extends Controller
 
         $acidCodes = ['1000001', '1000002', '1000003', '1000022', '1000052'];
 
+        // Resolve every lot's acid category, including lots whose net avg acid % is 0
         $batchCode = [];
         foreach ($headers as $h) {
             $pct = (float) $h->net_avg_acid_pct;
-            $cond = $pct > 0 ? $this->acidCategoryResolve($ranged, $pct) : null;
+            $cond = $this->acidCategoryResolve($ranged, $pct);
             $batchCode[$h->id] = $cond ? (string) $cond->stock_code : null;
             $out[$h->id] = ['total_net' => 0.0, 'cats' => []];
         }
@@ -2457,8 +2466,20 @@ class ReportController extends Controller
                 ->get();
 
             foreach ($groups as $g) {
-                $ulab = (string) $g->ulab_type;
-                $isAcidRow = $ulab === '5' || (int) $g->has_acid === 1 || in_array($ulab, $acidCodes, true);
+                $ulab = trim((string) $g->ulab_type);
+
+                // 1000025 = USED TRACTION BATTERY: has acid readings but stays in its own Traction category
+                if ($ulab === '1000025') {
+                    $isAcidRow = false;
+                } else {
+                    $isAcidRow = $ulab === '5'
+                        || (int) $g->has_acid === 1
+                        || in_array($ulab, $acidCodes, true)
+                        // ULAB type that is not a known category code → treat as acid pallet,
+                        // so it follows the lot's acid category instead of "Other"
+                        || !in_array($ulab, $validCodes, true);
+                }
+
                 $key = $isAcidRow ? ($batchCode[$g->acid_test_id] ?? $ulab) : $ulab;
 
                 if (!in_array($key, $validCodes, true)) {

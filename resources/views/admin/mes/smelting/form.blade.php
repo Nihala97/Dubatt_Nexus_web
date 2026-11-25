@@ -1821,17 +1821,29 @@
                 </svg>
                 Submit &amp; Lock
             </button>
+            <button type="button" class="btn btn-cancel-doc btn-sm" id="btnCancelSmelting" onclick="WorkflowEngine.openCancelModal()"
+                style="display:none">
+                <svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="15" y1="9" x2="9" y2="15"/>
+                    <line x1="9" y1="9" x2="15" y2="15"/>
+                </svg>
+                Cancel Document
+            </button>
         </div>
     </div>
+
+    @include('admin.mes.partials.workflow-timeline')
 
 @endsection
 
 @push('scripts')
     <script>
         // ── Constants ────────────────────────────────────────────────────
+        const BLADE_ITEM_ID = {!! isset($item_id) && $item_id ? json_encode((string)$item_id) : 'null' !!};
         const PATH = window.location.pathname.split('/').filter(Boolean);
         const isCreate = PATH[PATH.length - 1] === 'create';
-        const recordId = isCreate ? null : PATH[PATH.length - 2];
+        const recordId = BLADE_ITEM_ID || (isCreate ? null : (PATH[PATH.length - 1] === 'edit' ? PATH[PATH.length - 2] : PATH[PATH.length - 1]));
 
         const PROCESS_NAMES = ['CHARGING', 'ROCKING', 'SMELTING 1', 'SMELTING 2', 'SMELTING 3', 'SMELTING 4', 'TAPPING', 'SLAG PROCESS', 'SLAG TAPPING'];
         const FIRING_OPTIONS = ['', 'Low', 'Medium', 'High'];
@@ -1997,6 +2009,14 @@
                 addRawRow(); addFluxRow(); addTempRow();
             } else {
                 await loadRecord();
+                WorkflowEngine.init({
+                    moduleSlug: 'smelting',
+                    apiPrefix: '/smelting-batches',
+                    docId: recordId,
+                    onCancelled: (data) => {
+                        updateFormMode(0);
+                    }
+                });
             }
         }
         init();
@@ -2315,14 +2335,29 @@
             document.getElementById('breadcrumbTitle').textContent = 'Edit Batch';
             document.getElementById('btnSaveLabel').textContent = 'Save Draft';
 
+            updateFormMode(data.status);
+        }
+
+        function updateFormMode(status) {
+            isSubmitted = (parseInt(status) === 1);
             const badge = document.getElementById('statusBadge');
+            const submitBtn = document.getElementById('btnSubmit');
+            const cancelBtn = document.getElementById('btnCancelSmelting');
+
             if (isSubmitted) {
                 badge.innerHTML = '<span class="badge badge-submitted">● Submitted</span>';
                 setReadonly(true);
-                document.getElementById('btnSubmit').style.display = 'none';
+                if (submitBtn) submitBtn.style.display = 'none';
+
+                if (cancelBtn) {
+                    const hasPerm = (typeof can === 'function' && can('smelting', 'can_cancel'));
+                    cancelBtn.style.display = hasPerm ? 'inline-flex' : 'none';
+                }
             } else {
                 badge.innerHTML = '<span class="badge badge-draft">● Draft</span>';
-                document.getElementById('btnSubmit').style.display = 'inline-flex';
+                setReadonly(false);
+                if (submitBtn) submitBtn.style.display = 'inline-flex';
+                if (cancelBtn) cancelBtn.style.display = 'none';
                 setupAutosave();
             }
         }
@@ -2576,7 +2611,11 @@
             ['btnSave', 'btnSubmit', 'btnAddRaw', 'btnAddFlux', 'btnAddTemp'].forEach(id => {
                 const el = document.getElementById(id); if (el) el.style.display = ro ? 'none' : '';
             });
-            if (ro) document.getElementById('readonlyNotice').style.display = 'block';
+            if (ro) {
+                document.getElementById('readonlyNotice').style.display = 'block';
+            } else {
+                document.getElementById('readonlyNotice').style.display = 'none';
+            }
             document.querySelectorAll('.del-btn').forEach(b => b.style.display = ro ? 'none' : '');
             document.querySelectorAll('.proc-btn').forEach(b => b.style.display = ro ? 'none' : '');
         }

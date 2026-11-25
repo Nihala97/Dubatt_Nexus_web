@@ -282,6 +282,7 @@ class AdminController extends Controller
                 'can_create' => (bool) $p->can_create,
                 'can_edit' => (bool) $p->can_edit,
                 'can_delete' => (bool) $p->can_delete,
+                'can_cancel' => (bool) $p->can_cancel,
                 'module' => $p->module ? [
                     'id' => $p->module->id,
                     'name' => $p->module->name,
@@ -314,6 +315,7 @@ class AdminController extends Controller
             'permissions.*.can_create' => 'boolean',
             'permissions.*.can_edit' => 'boolean',
             'permissions.*.can_delete' => 'boolean',
+            'permissions.*.can_cancel' => 'boolean',
         ]);
 
         UserModulePermission::where('user_id', $user->id)->delete();
@@ -325,6 +327,7 @@ class AdminController extends Controller
             'can_create' => $p['can_create'] ?? false,
             'can_edit' => $p['can_edit'] ?? false,
             'can_delete' => $p['can_delete'] ?? false,
+            'can_cancel' => $p['can_cancel'] ?? false,
             'granted_by' => auth()->id(),
             'created_at' => now(),
             'updated_at' => now(),
@@ -379,12 +382,14 @@ class AdminController extends Controller
                     'can_create' => false,
                     'can_edit' => false,
                     'can_delete' => false,
+                    'can_cancel' => false,
                 ];
             }
             $merged[$mid]['can_view'] = $merged[$mid]['can_view'] || (bool) $pp->can_view;
             $merged[$mid]['can_create'] = $merged[$mid]['can_create'] || (bool) $pp->can_create;
             $merged[$mid]['can_edit'] = $merged[$mid]['can_edit'] || (bool) $pp->can_edit;
             $merged[$mid]['can_delete'] = $merged[$mid]['can_delete'] || (bool) $pp->can_delete;
+            $merged[$mid]['can_cancel'] = $merged[$mid]['can_cancel'] || (bool) $pp->can_cancel;
         }
 
         foreach ($merged as $moduleId => $perms) {
@@ -561,6 +566,7 @@ class AdminController extends Controller
             'permissions.*.can_create' => 'boolean',
             'permissions.*.can_edit' => 'boolean',
             'permissions.*.can_delete' => 'boolean',
+            'permissions.*.can_cancel' => 'boolean',
         ]);
 
         ProfileModulePermission::where('profile_id', $profile->id)->delete();
@@ -572,6 +578,7 @@ class AdminController extends Controller
             'can_create' => $p['can_create'] ?? false,
             'can_edit' => $p['can_edit'] ?? false,
             'can_delete' => $p['can_delete'] ?? false,
+            'can_cancel' => $p['can_cancel'] ?? false,
             'granted_by' => auth()->id(),
             'created_at' => now(),
             'updated_at' => now(),

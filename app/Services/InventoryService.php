@@ -37,6 +37,7 @@ class InventoryService
 
     // ── Revert ALL entries for a process ────────────────────────────
     // Creates OPPOSITE reversal rows — never deletes existing ledger rows.
+    // ERPNext style: Marks original rows is_cancelled=1, inserts reversal rows with is_cancelled=1.
     public function revertTransaction(string $processType, int $processId, ?int $userId = null): void
     {
         DB::beginTransaction();
@@ -44,10 +45,11 @@ class InventoryService
             $ledgers = StockLedger::where('process_type', $processType)
                 ->where('process_id', $processId)
                 ->where('is_active', true)
+                ->where('is_cancelled', false)
                 ->get();
 
             foreach ($ledgers as $ledger) {
-                // Flip IN↔OUT to create the reversal
+                // Flip IN↔OUT to create the reversal with is_cancelled = true
                 $this->recordTransaction(
                     $ledger->material_id,
                     (float) $ledger->out_qty,   // was OUT → bring back IN
@@ -55,10 +57,16 @@ class InventoryService
                     $processType . '_REVERT',
                     $processId,
                     $ledger->doc_no,
-                    $userId
+                    $userId,
+                    true // isCancelled = true
                 );
-                // Mark original row inactive so it won't be double-reverted
-                $ledger->update(['is_active' => false]);
+                // Mark original row cancelled & inactive
+                $ledger->update([
+                    'is_active' => false,
+                    'is_cancelled' => true,
+                    'status' => 0,
+                    'updated_by' => $userId ?? auth()->id(),
+                ]);
             }
 
             DB::commit();
@@ -71,14 +79,14 @@ class InventoryService
     // ── Revert a SINGLE dross ledger entry by its ID ─────────────────
     // Used by syncDrossStock() to revert one material's dross entry
     // when its qty changes or its row is deleted.
-    // Marks the original ledger row is_active=false to prevent
-    // double-revert on subsequent saves.
+    // Marks the original ledger row is_active=false, is_cancelled=true.
     public function revertDrossEntry(int $ledgerId, ?int $userId = null): void
     {
         DB::beginTransaction();
         try {
             $ledger = StockLedger::where('id', $ledgerId)
                 ->where('is_active', true)
+                ->where('is_cancelled', false)
                 ->lockForUpdate()
                 ->first();
 
@@ -88,7 +96,7 @@ class InventoryService
                 return;
             }
 
-            // Post the reversal
+            // Post the reversal with is_cancelled = true
             $this->recordTransaction(
                 $ledger->material_id,
                 (float) $ledger->out_qty,   // flip IN↔OUT
@@ -96,11 +104,17 @@ class InventoryService
                 $ledger->process_type . '_REVERT',
                 $ledger->process_id,
                 $ledger->doc_no,
-                $userId
+                $userId,
+                true // isCancelled = true
             );
 
-            // Mark original inactive so it can't be reverted twice
-            $ledger->update(['is_active' => false]);
+            // Mark original cancelled & inactive
+            $ledger->update([
+                'is_active' => false,
+                'is_cancelled' => true,
+                'status' => 0,
+                'updated_by' => $userId ?? auth()->id(),
+            ]);
 
             DB::commit();
         } catch (Exception $e) {
@@ -117,13 +131,13 @@ class InventoryService
     }
 
     // ── Get full ledger history for a material ──────────────────────
-    public function getLedgerForMaterial(int $materialId, ?string $processType = null): \Illuminate\Support\Collection
+    public function getLedgerForMaterial(int $materialId, ?string $processType = null, bool $includeCancelled = false): \Illuminate\Support\Collection
     {
         return StockLedger::where('material_id', $materialId)
-            ->where('is_active', true)
+            ->when(!$includeCancelled, fn($q) => $q->where('is_cancelled', false)->where('is_active', true))
             ->when($processType, fn($q) => $q->where('process_type', $processType))
             ->orderByDesc('created_at')
-            ->get(['id', 'process_type', 'process_id', 'doc_no', 'in_qty', 'out_qty', 'balance_qty', 'created_at']);
+            ->get(['id', 'process_type', 'process_id', 'doc_no', 'in_qty', 'out_qty', 'balance_qty', 'is_cancelled', 'created_at']);
     }
 
     // ── Core transaction recorder (private) ─────────────────────────
@@ -134,7 +148,8 @@ class InventoryService
         string $processType,
         int $processId,
         ?string $docNo,
-        ?int $userId
+        ?int $userId,
+        bool $isCancelled = false
     ): StockLedger {
         if ($inQty == 0 && $outQty == 0) {
             throw new Exception("Cannot record a zero-quantity transaction.");
@@ -156,8 +171,9 @@ class InventoryService
                 'in_qty' => $inQty,
                 'out_qty' => $outQty,
                 'balance_qty' => $newBalance,
-                'is_active' => true,
-                'status' => 1,            // 1 = posted
+                'is_active' => !$isCancelled,
+                'is_cancelled' => $isCancelled,
+                'status' => $isCancelled ? 0 : 1,            // 1 = posted, 0 = reversed/cancelled
                 'created_by' => $userId ?? auth()->id(),
                 'updated_by' => $userId ?? auth()->id(),
             ]);

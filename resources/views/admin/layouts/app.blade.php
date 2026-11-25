@@ -899,7 +899,7 @@
          * Used both in sidebar AND in page-level button gating.
          *
          * @param {string} moduleSlug  e.g. 'receiving', 'suppliers', 'users'
-         * @param {string} action      'can_view' | 'can_create' | 'can_edit' | 'can_delete'
+         * @param {string} action      'can_view' | 'can_create' | 'can_edit' | 'can_delete' | 'can_cancel'
          * @returns {boolean}
          */
         function can(moduleSlug, action = 'can_view') {

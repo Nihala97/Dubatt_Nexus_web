@@ -14,7 +14,9 @@ use App\Models\AcidTestPercentageDetail;
 use App\Models\AcidTesting;
 use App\Models\Material;
 use App\Models\StockLedger;
+use App\Models\SmeltingRawMaterial;
 use App\Services\InventoryService;
+use App\Services\WorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -179,6 +181,15 @@ class BbsuBatchController extends Controller
                 'updated_by' => $userId,
             ]);
 
+            WorkflowService::recordEvent(
+                'bbsu',
+                $batch->id,
+                $batch->batch_no,
+                'created',
+                'BBSU batch created as Draft',
+                $userId
+            );
+
             DB::commit();
 
             $batch->load(['inputDetails', 'outputMaterials', 'powerConsumption']);
@@ -299,7 +310,7 @@ class BbsuBatchController extends Controller
             $result = collect();
 
             // ── 1. Group ALL Acid Pallets together as ONE row ──
-            $acidRows = $data->filter(fn($r) => (string) $r->ulab_type === '5' || (float) $r->avg_acid_pct > 0 || in_array((string) $r->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052']));
+            $acidRows = $data->filter(fn($r) => ((string) $r->ulab_type !== '1000025') && ((string) $r->ulab_type === '5' || (float) $r->avg_acid_pct > 0 || in_array((string) $r->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052'])));
             if ($acidRows->isNotEmpty()) {
                 $condition = $this->resolveConditionByPct($netAvgPct);
                 $stockCode = $condition?->stock_code ?? '5';
@@ -322,7 +333,7 @@ class BbsuBatchController extends Controller
             }
 
             // ── 2. Group Non-Acid (Dry) Pallets by their respective ulab_type ──
-            $dryGroups = $data->filter(fn($r) => !((string) $r->ulab_type === '5' || (float) $r->avg_acid_pct > 0 || in_array((string) $r->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052'])))->groupBy('ulab_type');
+            $dryGroups = $data->filter(fn($r) => !(((string) $r->ulab_type !== '1000025') && ((string) $r->ulab_type === '5' || (float) $r->avg_acid_pct > 0 || in_array((string) $r->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052']))))->groupBy('ulab_type');
             foreach ($dryGroups as $ulabType => $rows) {
                 $rowNet = (float) $rows->sum('net_weight');
                 $thisMaterialUsed = (float) ($usedByUlab[$ulabType] ?? 0);
@@ -456,6 +467,15 @@ class BbsuBatchController extends Controller
         $batch->update(['status' => 1, 'updated_by' => auth()->id()]);
         $this->processBbsuInventory($batch);
 
+        WorkflowService::recordEvent(
+            'bbsu',
+            $batch->id,
+            $batch->batch_no,
+            'submitted',
+            'BBSU batch submitted (Input materials deducted, outputs added to stock)',
+            auth()->id()
+        );
+
         return response()->json(['status' => 'ok', 'message' => 'Batch submitted and locked.']);
     }
 
@@ -469,6 +489,15 @@ class BbsuBatchController extends Controller
 
         if ($request->status == 1 && $oldStatus != 1) {
             $this->processBbsuInventory($header);
+
+            WorkflowService::recordEvent(
+                'bbsu',
+                $header->id,
+                $header->batch_no,
+                'submitted',
+                'BBSU batch submitted (Input materials deducted, outputs added to stock)',
+                auth()->id()
+            );
         } elseif ($request->status != 1 && $oldStatus == 1) {
             $this->inventoryService->revertTransaction('BBSU', $header->id, auth()->id());
         }
@@ -477,6 +506,113 @@ class BbsuBatchController extends Controller
             'status' => 'ok',
             'message' => 'Status updated.',
             'data' => ['status' => $header->status],
+        ]);
+    }
+
+    /**
+     * POST /api/bbsu-batches/{id}/cancel
+     * Cancel a submitted BBSU batch, reversing stock entries and reverting status to Draft (0).
+     */
+    public function cancel(Request $request, $id): JsonResponse
+    {
+        $request->validate([
+            'reason' => 'required|string|min:5',
+        ], [
+            'reason.required' => 'Cancellation reason is required.',
+            'reason.min' => 'Cancellation reason must be at least 5 characters.',
+        ]);
+
+        $user = auth()->user();
+        if (!WorkflowService::checkCancelPermission($user, 'bbsu')) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'You do not have permission to cancel BBSU batches.',
+            ], 403);
+        }
+
+        $reason = trim($request->input('reason'));
+
+        return DB::transaction(function () use ($id, $reason, $user) {
+            $batch = BbsuBatch::with(['inputDetails', 'outputMaterials'])->where('id', $id)->lockForUpdate()->firstOrFail();
+
+            // 1. Only Submitted docs can be cancelled
+            if ((int) $batch->status !== 1) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Only Submitted BBSU batches can be cancelled.',
+                ], 422);
+            }
+
+            // 2. Downstream guard: Check if consumed in Smelting batch
+            $usedInSmelting = SmeltingRawMaterial::where(function ($q) use ($batch) {
+                $q->where('bbsu_batch_id', $batch->id)
+                    ->orWhere('bbsu_batch_no', $batch->batch_no);
+            })->first();
+
+            if ($usedInSmelting) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Cannot cancel — BBSU batch '{$batch->batch_no}' has already been consumed in Smelting batch #{$usedInSmelting->smelting_batch_id}.",
+                ], 422);
+            }
+
+            // 3. Stock balance guard: Reversal will reverse stockIn of output materials.
+            // Check that deducting output quantities will not drive available_qty negative.
+            foreach ($batch->outputMaterials as $row) {
+                $qty = (float) $row->qty;
+                if ($qty <= 0) continue;
+
+                $material = Material::where('material_code', $row->material_code)->lockForUpdate()->first();
+                if ($material) {
+                    $currentBalance = (float) $material->available_qty;
+                    if ($currentBalance < $qty) {
+                        return response()->json([
+                            'status' => 'error',
+                            'message' => "Cannot cancel — Reversal of {$qty} KG would cause negative stock balance for output material '{$material->secondary_name}' (Current balance: {$currentBalance}).",
+                        ], 422);
+                    }
+                }
+            }
+
+            // 4. Reverse stock ledger transactions via InventoryService
+            $this->inventoryService->revertTransaction('BBSU', $batch->id, $user->id);
+
+            // 5. Update status back to Draft (0)
+            $batch->update([
+                'status' => 0,
+                'updated_by' => $user->id,
+            ]);
+
+            // 6. Record cancellation event in workflow_logs
+            WorkflowService::recordEvent(
+                'bbsu',
+                $batch->id,
+                $batch->batch_no,
+                'cancelled',
+                $reason,
+                $user->id
+            );
+
+            return response()->json([
+                'status' => 'ok',
+                'message' => 'BBSU batch cancelled successfully and returned to Draft.',
+                'data' => $batch->fresh(['inputDetails', 'outputMaterials']),
+            ]);
+        });
+    }
+
+    /**
+     * GET /api/bbsu-batches/{id}/workflow
+     * Retrieve the workflow timeline history for this BBSU batch.
+     */
+    public function workflow($id): JsonResponse
+    {
+        $batch = BbsuBatch::findOrFail($id);
+        $timeline = WorkflowService::getTimeline('bbsu', $batch->id);
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => $timeline,
         ]);
     }
 
@@ -632,7 +768,7 @@ class BbsuBatchController extends Controller
         $netAvgPct = (float) ($acidTest->net_avg_acid_pct ?? 0);
 
         // ── 1. Group ALL Acid Pallets together as ONE row ──
-        $acidRows = $data->filter(fn($r) => (string) $r->ulab_type === '5' || (float) $r->avg_acid_pct > 0 || in_array((string) $r->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052']));
+        $acidRows = $data->filter(fn($r) => ((string) $r->ulab_type !== '1000025') && ((string) $r->ulab_type === '5' || (float) $r->avg_acid_pct > 0 || in_array((string) $r->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052'])));
         if ($acidRows->isNotEmpty()) {
             // Resolve the common category for the whole batch
             $condition = $this->resolveConditionByPct($netAvgPct);
@@ -656,7 +792,7 @@ class BbsuBatchController extends Controller
         }
 
         // ── 2. Group Non-Acid (Dry) Pallets by their respective ulab_type ──
-        $dryGroups = $data->filter(fn($r) => !((string) $r->ulab_type === '5' || (float) $r->avg_acid_pct > 0 || in_array((string) $r->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052'])))->groupBy('ulab_type');
+        $dryGroups = $data->filter(fn($r) => !(((string) $r->ulab_type !== '1000025') && ((string) $r->ulab_type === '5' || (float) $r->avg_acid_pct > 0 || in_array((string) $r->ulab_type, ['1000001', '1000002', '1000003', '1000022', '1000052']))))->groupBy('ulab_type');
         foreach ($dryGroups as $ulabType => $rows) {
             $rowNet = (float) $rows->sum('net_weight');
             $thisMaterialUsed = (float) ($usedByUlab[$ulabType] ?? 0);
@@ -721,41 +857,54 @@ class BbsuBatchController extends Controller
     {
         $includeLots = array_filter(explode(',', $request->get('include', '')));
 
-        $lots = AcidTesting::where('status', 1)
+        // 1. Fetch submitted AcidTesting records
+        $acidTests = AcidTesting::where('status', 1)
             ->select('id', 'lot_number', 'net_avg_acid_pct')
             ->orderBy('lot_number')
-            ->get()
-            ->map(function ($at) use ($includeLots) {
+            ->get();
 
-                $usedQty = DB::table('bbsu_input_details')
-                    ->join('bbsu_batches', 'bbsu_batches.id', '=', 'bbsu_input_details.bbsu_batch_id')
-                    ->where('bbsu_batches.is_active', true)
-                    ->where('bbsu_input_details.is_active', true)
-                    ->where('bbsu_input_details.lot_no', $at->lot_number)
-                    ->sum('bbsu_input_details.quantity');
+        if ($acidTests->isEmpty()) {
+            return response()->json(['status' => 'ok', 'data' => []]);
+        }
 
-                $details = AcidTestPercentageDetail::where('acid_test_id', $at->id)
-                    ->where('is_active', true)
-                    ->get();
+        $lotNumbers = $acidTests->pluck('lot_number')->all();
+        $acidTestIds = $acidTests->pluck('id')->all();
 
-                $netWeight = (float) $details->sum('net_weight');
+        // 2. Batch calculate used quantity in active BBSU batches in ONE query
+        $usedQtyByLot = DB::table('bbsu_input_details')
+            ->join('bbsu_batches', 'bbsu_batches.id', '=', 'bbsu_input_details.bbsu_batch_id')
+            ->where('bbsu_batches.is_active', true)
+            ->where('bbsu_input_details.is_active', true)
+            ->whereIn('bbsu_input_details.lot_no', $lotNumbers)
+            ->groupBy('bbsu_input_details.lot_no')
+            ->select('bbsu_input_details.lot_no', DB::raw('SUM(bbsu_input_details.quantity) as used_qty'))
+            ->pluck('used_qty', 'lot_no');
 
-                // ── EXACT Net Avg Acid % from Acid Testing Header ──
-                $avgAcid = (float) $at->net_avg_acid_pct;
+        // 3. Batch calculate net weight from acid_test_percentage_details in ONE query
+        $netWeightByTestId = AcidTestPercentageDetail::whereIn('acid_test_id', $acidTestIds)
+            ->where('is_active', true)
+            ->groupBy('acid_test_id')
+            ->select('acid_test_id', DB::raw('SUM(net_weight) as total_net'))
+            ->pluck('total_net', 'acid_test_id');
 
-                $availableQty = max(0, $netWeight - (float) $usedQty);
+        // 4. Map results in memory
+        $lots = $acidTests->map(function ($at) use ($includeLots, $usedQtyByLot, $netWeightByTestId) {
+            $usedQty = (float) ($usedQtyByLot[$at->lot_number] ?? 0);
+            $netWeight = (float) ($netWeightByTestId[$at->id] ?? 0);
+            $avgAcid = (float) $at->net_avg_acid_pct;
+            $availableQty = max(0, $netWeight - $usedQty);
 
-                return [
-                    'lot_number' => $at->lot_number,
-                    'lot_no' => $at->lot_number,
-                    'net_weight' => round($netWeight, 3),
-                    'used_qty' => round((float) $usedQty, 3),
-                    'available_qty' => round($availableQty, 3),
-                    'acid_pct' => $avgAcid,   // weighted average
-                ];
-            })
-            ->filter(fn($l) => $l['available_qty'] > 0 || in_array($l['lot_number'], $includeLots))
-            ->values();
+            return [
+                'lot_number' => $at->lot_number,
+                'lot_no' => $at->lot_number,
+                'net_weight' => round($netWeight, 3),
+                'used_qty' => round($usedQty, 3),
+                'available_qty' => round($availableQty, 3),
+                'acid_pct' => $avgAcid,
+            ];
+        })
+        ->filter(fn($l) => $l['available_qty'] > 0 || in_array($l['lot_number'], $includeLots))
+        ->values();
 
         return response()->json(['status' => 'ok', 'data' => $lots]);
     }

@@ -615,6 +615,12 @@
                 <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
                     <button class="btn btn-outline btn-xs" onclick="checkAll(true)">Check All</button>
                     <button class="btn btn-outline btn-xs" onclick="checkAll(false)">Uncheck All</button>
+                    <span style="border-left:1px solid var(--bdr);margin:0 4px"></span>
+                    <button class="btn btn-outline btn-xs" onclick="toggleColumn('view')">Toggle View</button>
+                    <button class="btn btn-outline btn-xs" onclick="toggleColumn('create')">Toggle Create</button>
+                    <button class="btn btn-outline btn-xs" onclick="toggleColumn('edit')">Toggle Edit</button>
+                    <button class="btn btn-outline btn-xs" onclick="toggleColumn('delete')">Toggle Delete</button>
+                    <button class="btn btn-outline btn-xs" onclick="toggleColumn('cancel')" style="color:#b45309">Toggle Cancel</button>
                 </div>
                 <div id="permGrid"></div>
             </div>
@@ -756,14 +762,28 @@
                 + mods.map(m => {
                     const p = map[m.id] || {};
                     return '<div class="perm-module"><div class="perm-module-name">' + esc(m.name) + '</div><div class="perm-checks">'
-                        + ['view', 'create', 'edit', 'delete'].map(a =>
+                        + ['view', 'create', 'edit', 'delete', 'cancel'].map(a =>
                             '<label class="perm-check"><input type="checkbox" data-mid="' + m.id + '" data-act="' + a + '" ' + (p['can_' + a] ? 'checked' : '') + '>' + a.charAt(0).toUpperCase() + a.slice(1) + '</label>'
-                        ).join('') + '</div></div>';
+                        ).join('')
+                        + '<button type="button" class="btn btn-outline btn-xs" style="margin-left:8px;font-size:10.5px;padding:2px 6px" onclick="toggleRow(' + m.id + ')">Select Row</button>'
+                        + '</div></div>';
                 }).join('')
             ).join('');
         }
 
         function checkAll(v) { document.querySelectorAll('#permGrid input[type=checkbox]').forEach(c => c.checked = v); }
+
+        function toggleRow(mid) {
+            const boxes = Array.from(document.querySelectorAll('#permGrid input[data-mid="' + mid + '"]'));
+            const anyUnchecked = boxes.some(b => !b.checked);
+            boxes.forEach(b => b.checked = anyUnchecked);
+        }
+
+        function toggleColumn(act) {
+            const boxes = Array.from(document.querySelectorAll('#permGrid input[data-act="' + act + '"]'));
+            const anyUnchecked = boxes.some(b => !b.checked);
+            boxes.forEach(b => b.checked = anyUnchecked);
+        }
 
         async function savePermissions() {
             const btn = document.getElementById('permSaveBtn');
@@ -771,7 +791,7 @@
             const modMap = {};
             document.querySelectorAll('#permGrid input[type=checkbox]').forEach(c => {
                 const mid = +c.dataset.mid, act = c.dataset.act;
-                if (!modMap[mid]) modMap[mid] = { module_id: mid, can_view: false, can_create: false, can_edit: false, can_delete: false };
+                if (!modMap[mid]) modMap[mid] = { module_id: mid, can_view: false, can_create: false, can_edit: false, can_delete: false, can_cancel: false };
                 modMap[mid]['can_' + act] = c.checked;
             });
             const res = await apiFetch('/admin/profiles/' + permProfileId + '/permissions', {

@@ -202,6 +202,7 @@ class UserController extends Controller
             'permissions.*.can_create' => 'boolean',
             'permissions.*.can_edit' => 'boolean',
             'permissions.*.can_delete' => 'boolean',
+            'permissions.*.can_cancel' => 'boolean',
         ]);
 
         // Sync permissions — delete old, insert new
@@ -214,6 +215,7 @@ class UserController extends Controller
             'can_create' => $p['can_create'] ?? false,
             'can_edit' => $p['can_edit'] ?? false,
             'can_delete' => $p['can_delete'] ?? false,
+            'can_cancel' => $p['can_cancel'] ?? false,
             'granted_by' => auth()->id(),
             'created_at' => now(),
             'updated_at' => now(),
@@ -257,6 +259,7 @@ class UserController extends Controller
                 'can_create' => (bool) $p->can_create,
                 'can_edit' => (bool) $p->can_edit,
                 'can_delete' => (bool) $p->can_delete,
+                'can_cancel' => (bool) $p->can_cancel,
                 'module' => $p->module ? [
                     'id' => $p->module->id,
                     'name' => $p->module->name,
