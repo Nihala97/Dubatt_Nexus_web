@@ -498,6 +498,11 @@
             margin-top: 10px;
         }
 
+        .status-badge.cancelled {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
         .status-badge.draft {
             background: #e0e7ff;
             color: #3730a3;
@@ -669,8 +674,7 @@
                                     <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
                                     <circle cx="12" cy="7" r="4" />
                                 </svg>
-                                <input type="text" id="driver_name" name="driver_name"
-                                    placeholder="Driver Name" required>
+                                <input type="text" id="driver_name" name="driver_name" placeholder="Driver Name" required>
                             </div>
                             <div class="error-msg" id="err_driver_name"></div>
                         </div>
@@ -821,15 +825,23 @@
 @endsection
 
 @push('scripts')
+    @php
+        // Authoritative status straight from the database (same source as the index page).
+        $serverStatus = (isset($item_id) && $item_id)
+            ? \App\Models\Receiving::where('id', $item_id)->value('status')
+            : null;
+    @endphp
     <script>
         // ── Determine if this is create or edit ───────────────────────────
-        const BLADE_ITEM_ID = {!! isset($item_id) && $item_id ? json_encode((string)$item_id) : 'null' !!};
+        const SERVER_STATUS = {!! json_encode($serverStatus === null ? null : (int) $serverStatus) !!};
+        const BLADE_ITEM_ID = {!! isset($item_id) && $item_id ? json_encode((string) $item_id) : 'null' !!};
         const PATH_PARTS = window.location.pathname.split('/').filter(Boolean);
         const isCreate = PATH_PARTS[PATH_PARTS.length - 1] === 'create';
         const recordId = BLADE_ITEM_ID || (isCreate ? null : (PATH_PARTS[PATH_PARTS.length - 1] === 'edit' ? PATH_PARTS[PATH_PARTS.length - 2] : PATH_PARTS[PATH_PARTS.length - 1]));
 
         let isSubmitted = false;
         let autosaveTimer;
+        let autosaveBound = false;   // FIX: prevents duplicate listeners
 
         // ════════════════════════════════════════════════════════════════════
         // SDD ENGINE — unchanged
@@ -938,9 +950,9 @@
             list.innerHTML = filtered.map(item => {
                 const sel = String(item.value) === String(current);
                 return `<div class="sdd-item${sel ? ' selected' : ''}" onclick="sddSelect('${sddActiveField}','${item.value}')">
-                                <svg class="sdd-item-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
-                                <span>${item.label}</span>
-                            </div>`;
+                                            <svg class="sdd-item-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+                                            <span>${item.label}</span>
+                                        </div>`;
             }).join('');
         }
 
@@ -1023,11 +1035,6 @@
 
         // ════════════════════════════════════════════════════════════════════
         // LOAD DROPDOWNS
-        // ── FIX: fetchAllPages loops through ALL paginated pages so every
-        //    supplier and material is loaded regardless of total count.
-        //    The old code used per_page=200 which silently cut off records
-        //    beyond that limit. This fix requests 500 per page and follows
-        //    the last_page value to ensure completeness.
         // ════════════════════════════════════════════════════════════════════
         async function fetchAllPages(endpoint) {
             let allItems = [];
@@ -1049,19 +1056,19 @@
 
         async function loadDropdowns() {
             const supplierItems = {!! json_encode(
-                $suppliers->map(fn($s) => [
-                    'value' => (string) $s->id,
-                    'label' => $s->supplier_name . ' (' . $s->supplier_code . ')',
-                ])->sortBy('label')->values()
-            ) !!};
+        $suppliers->map(fn($s) => [
+            'value' => (string) $s->id,
+            'label' => $s->supplier_name . ' (' . $s->supplier_code . ')',
+        ])->sortBy('label')->values()
+    ) !!};
 
             const materialItems = {!! json_encode(
-                $materials->map(fn($m) => [
-                    'value' => (string) $m->id,
-                    'label' => $m->secondary_name . ' (' . $m->material_code . ')',
-                    'category' => (string) ($m->category ?? ''),
-                ])->sortBy('label')->values()
-            ) !!};
+        $materials->map(fn($m) => [
+            'value' => (string) $m->id,
+            'label' => $m->secondary_name . ' (' . $m->material_code . ')',
+            'category' => (string) ($m->category ?? ''),
+        ])->sortBy('label')->values()
+    ) !!};
 
             sddRegister('supplier_id', supplierItems);
             sddRegister('material_id', materialItems);
@@ -1135,14 +1142,20 @@
         }
 
         // ════════════════════════════════════════════════════════════════════
-        // LOAD RECORD — unchanged
+        // LOAD RECORD
         // ════════════════════════════════════════════════════════════════════
         async function loadRecord() {
-            const res = await apiFetch(`/receivings/${recordId}`);
+            const res = await apiFetch(`/receivings/${recordId}?_=${Date.now()}`, { cache: 'no-store' });
             if (!res?.ok) { showAlert('Failed to load record.'); return; }
 
             const { data } = await res.json();
-            isSubmitted = data.status >= 1;
+            // Use the stricter (higher) of API status and DB status rendered by the server.
+            const apiStatus = normalizeStatus(data.status);
+            const effectiveStatus = SERVER_STATUS === null ? apiStatus : Math.max(apiStatus, SERVER_STATUS);
+            if (SERVER_STATUS !== null && apiStatus !== SERVER_STATUS) {
+                console.warn('Receiving status mismatch: API =', data.status, ' DB =', SERVER_STATUS, '(API response is probably cached)');
+            }
+            isSubmitted = effectiveStatus >= 1;
 
             document.getElementById('receipt_date').value = data.receipt_date?.split('T')[0] ?? '';
             document.getElementById('lot_no').value = data.lot_no ?? '';
@@ -1169,24 +1182,44 @@
             document.getElementById('breadcrumbTitle').textContent = 'Edit Receiving';
             document.getElementById('btnSaveLabel').textContent = 'Save Draft';
 
-            updateFormMode(data.status);
+            updateFormMode(effectiveStatus);
         }
 
+        function normalizeStatus(raw) {
+            if (raw === null || raw === undefined || raw === '') return 0;
+            const n = Number(raw);
+            if (!Number.isNaN(n)) return n;
+            const map = { draft: 0, pending: 0, submitted: 1, approved: 1, 'in progress': 2, in_progress: 2, completed: 3, cancelled: 4, canceled: 4 };
+            const key = String(raw).trim().toLowerCase();
+            return key in map ? map[key] : 1;   // unknown value → locked, never editable
+        }
+
+        // Status: 0=Draft, 1=Submitted, 2=In Progress, 3=Completed, 4=Cancelled
+        const STATUS_META = {
+            0: { label: 'Draft', cls: 'draft' },
+            1: { label: 'Submitted', cls: 'submitted' },
+            2: { label: 'In Progress', cls: 'submitted' },
+            3: { label: 'Completed', cls: 'submitted' },
+            4: { label: 'Cancelled', cls: 'cancelled' },
+        };
+
         function updateFormMode(status) {
-            isSubmitted = (parseInt(status) === 1);
+            const st = normalizeStatus(status);
+            isSubmitted = st >= 1;                       // 1,2,3,4 are all locked
+
             const actionsDiv = document.getElementById('headerActions');
-            const existingSubmit = document.getElementById('btnHeaderSubmit');
-            const existingCancel = document.getElementById('btnHeaderCancel');
-            if (existingSubmit) existingSubmit.remove();
-            if (existingCancel) existingCancel.remove();
+            document.getElementById('btnHeaderSubmit')?.remove();
+            document.getElementById('btnHeaderCancel')?.remove();
 
             if (isSubmitted) {
+                const meta = STATUS_META[st] || { label: 'Submitted', cls: 'submitted' };
                 document.getElementById('statusBadge').innerHTML =
-                    '<div class="status-badge submitted">Status: Submitted</div>';
+                    `<div class="status-badge ${meta.cls}">Status: ${meta.label}</div>`;
                 setReadonly(true);
 
-                // Show Cancel only if user has can_cancel permission (or admin)
-                if (typeof can === 'function' && can('receiving', 'can_cancel')) {
+                // Cancel is only valid while the document is Submitted (status 1).
+                // At 2+ the backend blocks it because the lot is in downstream processing.
+                if (st === 1 && typeof can === 'function' && can('receiving', 'can_cancel')) {
                     const cancelBtn = document.createElement('button');
                     cancelBtn.id = 'btnHeaderCancel';
                     cancelBtn.type = 'button';
@@ -1200,9 +1233,7 @@
                     '<div class="status-badge draft">Status: Draft</div>';
                 setReadonly(false);
 
-                // Re-apply ULAB read-only styling if needed
-                const isUlab = isSelectedMaterialUlab();
-                if (isUlab) {
+                if (isSelectedMaterialUlab()) {
                     const lotInput = document.getElementById('lot_no');
                     lotInput.readOnly = true;
                     lotInput.style.backgroundColor = '#eef6f1';
@@ -1222,8 +1253,10 @@
         }
 
         // ════════════════════════════════════════════════════════════════════
-        // SAVE / SUBMIT / AUTOSAVE — unchanged
+        // SAVE / SUBMIT / AUTOSAVE
         // ════════════════════════════════════════════════════════════════════
+
+        // Returns true if the record was saved, false otherwise.
         async function saveForm(silent = false) {
             clearAlert();
             clearFieldErrors();
@@ -1232,7 +1265,7 @@
             if (!driverName) {
                 showFieldErrors({ driver_name: 'Driver Name is required.' });
                 if (!silent) showAlert('Driver Name is required.');
-                return;
+                return false;
             }
 
             const btn = document.getElementById('btnSave');
@@ -1241,7 +1274,7 @@
             const endpoint = isCreate ? '/receivings' : `/receivings/${recordId}`;
             const res = await apiFetch(endpoint, { method, body: JSON.stringify(getFormData()) });
             btn.disabled = false;
-            if (!res) return;
+            if (!res) return false;
             const data = await res.json();
             if (res.ok && data.status === 'ok') {
                 if (!silent) {
@@ -1256,17 +1289,26 @@
                     status.textContent = 'Autosaved at ' + new Date().toLocaleTimeString();
                     setTimeout(() => status.style.display = 'none', 5000);
                 }
+                return true;
             } else if (res.status === 422) {
                 showFieldErrors(data.errors ?? {});
                 if (!silent) showAlert(data.message ?? 'Please fix the errors below.');
             } else {
                 if (!silent) showAlert(data.message ?? 'Something went wrong.');
             }
+            return false;
         }
 
         async function submitRecord() {
             if (!confirm('Submit this record? It will be locked from further edits.')) return;
-            await saveForm(true);
+
+            // FIX: stop if the pre-submit save failed (validation errors etc.)
+            const saved = await saveForm(true);
+            if (!saved) {
+                showAlert('Please fix the highlighted errors before submitting.');
+                return;
+            }
+
             const res = await apiFetch(`/receivings/${recordId}/status`, {
                 method: 'PATCH',
                 body: JSON.stringify({ status: 1 }),
@@ -1275,12 +1317,16 @@
                 showAlert('Record submitted successfully.', 'success');
                 setTimeout(() => window.location.href = '{{ route('admin.mes.receiving.index') }}', 1500);
             } else {
-                const d = await res.json();
+                // FIX: apiFetch may return null; avoid res.json() crash
+                const d = res ? await res.json().catch(() => ({})) : {};
                 showAlert(d.message ?? 'Submit failed.');
             }
         }
 
         function setupAutosave() {
+            if (autosaveBound) return;   // FIX: attach listeners only once
+            autosaveBound = true;
+
             const fields = ['receipt_date', 'lot_no', 'vehicle_number', 'driver_name', 'supplier_id', 'material_id',
                 'invoice_qty', 'received_qty', 'unit', 'remarks'];
             fields.forEach(id => {
@@ -1303,13 +1349,13 @@
         }
 
         // ════════════════════════════════════════════════════════════════════
-        // INIT — unchanged
+        // INIT
         // ════════════════════════════════════════════════════════════════════
         async function init() {
             await loadDropdowns();
 
             // Track user's manual lot typing for non-ULAB materials
-            document.getElementById('lot_no')?.addEventListener('input', function() {
+            document.getElementById('lot_no')?.addEventListener('input', function () {
                 if (!this.readOnly) {
                     userManualLotNo = this.value;
                 }

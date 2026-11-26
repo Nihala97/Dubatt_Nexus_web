@@ -858,6 +858,8 @@
         const CREATE_URL = '{{ route('admin.mes.bbsu.create') }}';
 
         let state = { page: 1, perPage: 20, search: '', status: '', filterStatus: '', category: '', dateFrom: '', dateTo: '' };
+        let requestSeq = 0;   // ignores out-of-order responses (fast typing)
+
         const STATUS_MAP = {
             0: { label: 'Draft', cls: 'draft' },
             1: { label: 'Submitted', cls: 'submitted' },
@@ -866,76 +868,95 @@
             4: { label: 'Cancelled', cls: 'cancelled' },
         };
 
-        async function loadReceivings() {
+        function esc(v) {
+            return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        // Builds the query string. Pass includeStatus=false for the tab counters.
+        function buildQuery(includeStatus = true) {
+            const p = new URLSearchParams();
+            const search = state.search.trim();
+            if (search) p.set('search', search);
+            if (includeStatus) {
+                const st = state.filterStatus !== '' ? state.filterStatus : state.status;
+                if (st !== '') p.set('status', st);
+            }
+            if (state.category) p.set('category', state.category);
+            if (state.dateFrom) p.set('date_from', state.dateFrom);
+            if (state.dateTo) p.set('date_to', state.dateTo);
+            return p.toString();
+        }
+
+        function showTableMessage(html, color) {
             document.getElementById('tableBody').innerHTML =
-                '<tr><td colspan="8" style="text-align:center;padding:40px;color:var(--gr-text-muted);">Loading...</td></tr>';
+                `<tr><td colspan="8" style="text-align:center;padding:40px;color:${color || 'var(--gr-text-muted)'};">${html}</td></tr>`;
+        }
 
-            const activeStatus = state.filterStatus !== undefined && state.filterStatus !== '' 
-                ? state.filterStatus 
-                : state.status;
+        async function loadReceivings() {
+            const seq = ++requestSeq;
+            showTableMessage('Loading...');
 
-            let url = `/bbsu-batches?page=${state.page}&per_page=${state.perPage}`;
-            if (state.search) url += `&search=${encodeURIComponent(state.search)}`;
-            if (activeStatus !== '') url += `&status=${activeStatus}`;
-            if (state.category) url += `&category=${encodeURIComponent(state.category)}`;
-            if (state.dateFrom) url += `&date_from=${state.dateFrom}`;
-            if (state.dateTo) url += `&date_to=${state.dateTo}`;
+            const q = buildQuery(true);
+            const res = await apiFetch(`/bbsu-batches?page=${state.page}&per_page=${state.perPage}${q ? '&' + q : ''}`);
+            if (seq !== requestSeq) return;   // a newer request is already running
 
-            const res = await apiFetch(url);
             if (!res?.ok) {
-                document.getElementById('tableBody').innerHTML =
-                    '<tr><td colspan="8" style="text-align:center;padding:40px;color:red;">Failed to load data.</td></tr>';
+                let msg = 'Failed to load data.';
+                if (res) {
+                    msg += ` (HTTP ${res.status})`;
+                    try { const j = await res.clone().json(); if (j.message) msg += ' ' + esc(j.message); } catch (e) { }
+                }
+                showTableMessage(msg, 'red');
                 return;
             }
 
             const { data: pagination } = await res.json();
+            if (seq !== requestSeq) return;
             renderTable(pagination.data || []);
             renderPagination(pagination);
-            updateSummaryCards(pagination.total);
+            updateSummaryCards(pagination.total, seq);
         }
 
         function renderTable(items) {
-            console.log(items);
             const tbody = document.getElementById('tableBody');
             if (!items.length) {
                 tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:40px 20px;">
-                                                    <div style="color:var(--gr-text-muted);margin-bottom:12px;">
-                                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="width:48px;height:48px;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                                                    </div>
-                                                    <h3 style="font-size:16px;font-weight:600;color:var(--gr-text-dark);margin-bottom:4px;">No records found</h3>
-                                                    <p style="font-size:13px;color:var(--gr-text-muted);">Try adjusting your search or filters to find what you're looking for.</p>
-                                                </td></tr>`;
+                        <div style="color:var(--gr-text-muted);margin-bottom:12px;">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="width:48px;height:48px;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        </div>
+                        <h3 style="font-size:16px;font-weight:600;color:var(--gr-text-dark);margin-bottom:4px;">No records found</h3>
+                        <p style="font-size:13px;color:var(--gr-text-muted);">Try adjusting your search or filters to find what you're looking for.</p>
+                    </td></tr>`;
                 return;
             }
 
             tbody.innerHTML = items.map(item => {
-                const s = STATUS_MAP[item.status] ?? { label: 'Unknown', cls: 'draft' };
-                const isDraft = item.status === 0;
+                const status = Number(item.status);
+                const s = STATUS_MAP[status] ?? { label: 'Unknown', cls: 'draft' };
+                const isDraft = status === 0;   // works for 0 and "0"
                 const date = item.doc_date
                     ? new Date(item.doc_date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
                     : '—';
-                const startTime = formatTimestamp(item.start_time);
-                const endTime = formatTimestamp(item.end_time);
                 return `<tr>
-                                                    <td style="padding-right:0;"><div class="checkbox-wrap"><input type="checkbox"></div></td>
-                                                    <td><div style="display:flex;flex-direction:column;gap:2px;"><span style="font-weight:500;">${date}</span></div></td>
-                                                    <td><strong style="color:var(--gr-text-dark);">${item.batch_no ?? '—'}</strong></td>
-                                                    <td>${startTime}</td>
-                                                    <td>${endTime}</td>
-                                                    <td><strong>${item.category}</strong> <span style="font-size:11px;color:var(--gr-text-muted);">${item.unit ?? ''}</span></td>
-                                                    <td><span class="status-badge ${s.cls}">${s.label}</span></td>
-                                                    <td>
-                                                        <div style="display:inline-flex;gap:6px">
-                                                            <a href="${EDIT_BASE}${item.id}/edit" data-permission="bbsu,can_edit" style="width:30px;height:30px;border-radius:7px;background:#f0fdf4;display:inline-flex;align-items:center;justify-content:center;color:#1e7b51;text-decoration:none;" title="Edit / View">
-                                                                <svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                                                            </a>
-                                                            ${isDraft ? `
-                                                            <button data-permission="bbsu,can_delete" style="width:30px;height:30px;border-radius:7px;border:none;background:#fff1f2;color:#ef4444;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;" onclick="deleteReceiving(${item.id}, event)" title="Delete">
-                                                                <svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
-                                                            </button>` : ''}
-                                                        </div>
-                                                    </td>
-                                                </tr>`;
+                        <td style="padding-right:0;"><div class="checkbox-wrap"><input type="checkbox"></div></td>
+                        <td><div style="display:flex;flex-direction:column;gap:2px;"><span style="font-weight:500;">${date}</span></div></td>
+                        <td><strong style="color:var(--gr-text-dark);">${esc(item.batch_no) || '—'}</strong></td>
+                        <td>${formatTimestamp(item.start_time)}</td>
+                        <td>${formatTimestamp(item.end_time)}</td>
+                        <td><strong>${esc(item.category)}</strong> <span style="font-size:11px;color:var(--gr-text-muted);">${esc(item.unit)}</span></td>
+                        <td><span class="status-badge ${s.cls}">${s.label}</span></td>
+                        <td>
+                            <div style="display:inline-flex;gap:6px">
+                                <a href="${EDIT_BASE}${item.id}/edit" data-permission="bbsu,can_edit" style="width:30px;height:30px;border-radius:7px;background:#f0fdf4;display:inline-flex;align-items:center;justify-content:center;color:#1e7b51;text-decoration:none;" title="Edit / View">
+                                    <svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                                </a>
+                                ${isDraft ? `
+                                <button data-permission="bbsu,can_delete" style="width:30px;height:30px;border-radius:7px;border:none;background:#fff1f2;color:#ef4444;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;" onclick="deleteReceiving(${item.id}, event)" title="Delete">
+                                    <svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                                </button>` : ''}
+                            </div>
+                        </td>
+                    </tr>`;
             }).join('');
         }
 
@@ -947,21 +968,37 @@
             for (let i = Math.max(1, p.current_page - 2); i <= Math.min(p.last_page, p.current_page + 2); i++) {
                 html += `<button class="${i === p.current_page ? 'active' : ''}" onclick="goPage(${i})">${i}</button>`;
             }
-            html += `<button ${p.current_page === p.last_page ? 'disabled' : ''} onclick="goPage(${p.current_page + 1})">&raquo;</button>`;
+            html += `<button ${p.current_page >= p.last_page ? 'disabled' : ''} onclick="goPage(${p.current_page + 1})">&raquo;</button>`;
             document.getElementById('paginator').innerHTML = html;
         }
 
-        async function updateSummaryCards(total) {
+        // Tab/summary counters now follow the same search/category/date filters (status excluded).
+        async function updateSummaryCards(total, seq) {
             const set = (id, val) => { const el = document.getElementById(id); el.textContent = val; el.classList.remove('shimmer'); };
-            set('scTotal', total); set('tabAll', total);
-            const [dr, sr] = await Promise.all([apiFetch('/bbsu-batches?status=0&per_page=1'), apiFetch('/bbsu-batches?status=1&per_page=1')]);
-            if (dr?.ok) { const d = await dr.json(); const n = d.data.total; set('scPending', n); set('tabDraft', n); }
-            if (sr?.ok) { const d = await sr.json(); const n = d.data.total; set('scSubmitted', n); set('tabSubmitted', n); }
+            const q = buildQuery(false);
+            const base = `/bbsu-batches?per_page=1${q ? '&' + q : ''}`;
+            const [all, dr, sr] = await Promise.all([apiFetch(base), apiFetch(base + '&status=0'), apiFetch(base + '&status=1')]);
+            if (seq !== requestSeq) return;
+            if (all?.ok) { const n = (await all.json()).data.total; set('scTotal', n); set('tabAll', n); }
+            else { set('scTotal', total); set('tabAll', total); }
+            if (dr?.ok) { const n = (await dr.json()).data.total; set('scPending', n); set('tabDraft', n); }
+            if (sr?.ok) { const n = (await sr.json()).data.total; set('scSubmitted', n); set('tabSubmitted', n); }
         }
 
         function switchTab(el, status) {
             document.querySelectorAll('.list-tab').forEach(t => t.classList.remove('active'));
-            el.classList.add('active'); state.status = status; state.page = 1; loadReceivings();
+            el.classList.add('active');
+            state.status = status;
+            state.filterStatus = '';                       // tab wins over the dropdown
+            document.getElementById('fStatus').value = '';
+            updateFilterBadge();
+            state.page = 1;
+            loadReceivings();
+        }
+
+        function updateFilterBadge() {
+            const count = [state.filterStatus, state.category, state.dateFrom, state.dateTo].filter(Boolean).length;
+            document.getElementById('filterBadge').textContent = `${count} filter${count !== 1 ? 's' : ''}`;
         }
 
         function applyFilters() {
@@ -970,15 +1007,14 @@
             state.dateFrom = document.getElementById('fDateFrom').value;
             state.dateTo = document.getElementById('fDateTo').value;
             state.page = 1;
-            const count = [state.filterStatus, state.category, state.dateFrom, state.dateTo].filter(Boolean).length;
-            document.getElementById('filterBadge').textContent = `${count} filter${count !== 1 ? 's' : ''}`;
+            updateFilterBadge();
             loadReceivings();
         }
 
         function clearFilters() {
             state.filterStatus = ''; state.category = ''; state.dateFrom = ''; state.dateTo = '';
             ['fStatus', 'fCategory', 'fDateFrom', 'fDateTo'].forEach(id => document.getElementById(id).value = '');
-            document.getElementById('filterBadge').textContent = '0 filters';
+            updateFilterBadge();
             state.page = 1; loadReceivings();
         }
 
@@ -989,7 +1025,10 @@
             if (!confirm('Are you sure you want to delete this record?')) return;
             const res = await apiFetch(`/bbsu-batches/${id}`, { method: 'DELETE' });
             if (res?.ok) { loadReceivings(); }
-            else { const d = await res.json(); alert(d.message ?? 'Delete failed.'); }
+            else {
+                const d = res ? await res.json().catch(() => ({})) : {};
+                alert(d.message ?? 'Delete failed.');
+            }
         }
 
         function toggleActionMenu(id, e) {
@@ -1002,19 +1041,32 @@
 
         document.addEventListener('click', () => document.querySelectorAll('.action-dropdown').forEach(d => d.classList.remove('show')));
 
+        // ── Search: debounce while typing, Enter searches immediately ──
         let searchTimeout;
-        document.getElementById('searchInput').addEventListener('input', function () {
+        const searchInput = document.getElementById('searchInput');
+        function runSearch() {
             clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => { state.search = this.value; state.page = 1; loadReceivings(); }, 600);
+            const value = searchInput.value.trim();
+            if (value === state.search) return;       // nothing changed
+            state.search = value;
+            state.page = 1;
+            loadReceivings();
+        }
+        searchInput.addEventListener('input', () => {
+            clearTimeout(searchTimeout);
+            searchTimeout = setTimeout(runSearch, 400);
         });
+        searchInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } });
+
         function formatTimestamp(isoString) {
+            if (!isoString) return '—';
             const d = new Date(isoString);
+            if (isNaN(d.getTime())) return '—';
             const dd = String(d.getDate()).padStart(2, '0');
-            const mm = String(d.getMonth() + 1).padStart(2, '0'); // months are 0-indexed
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
             const yyyy = d.getFullYear();
             const hh = String(d.getHours()).padStart(2, '0');
             const min = String(d.getMinutes()).padStart(2, '0');
-
             return `${dd}-${mm}-${yyyy} ${hh}:${min}`;
         }
 

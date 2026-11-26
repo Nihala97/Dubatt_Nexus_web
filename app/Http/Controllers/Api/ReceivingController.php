@@ -76,7 +76,7 @@ class ReceivingController extends Controller
         } else {
             $lots = $query->pluck('receivings.lot_no');
             $numericMax = $lots->filter(fn($l) => preg_match('/^\d+$/', trim($l)))
-                ->map(fn($l) => (int)trim($l))
+                ->map(fn($l) => (int) trim($l))
                 ->max();
             $candidate = ($numericMax ?: 0) + 1;
             while (Receiving::withTrashed()->where('lot_no', (string) $candidate)->exists()) {
@@ -177,7 +177,7 @@ class ReceivingController extends Controller
         return response()->json([
             'status' => 'ok',
             'data' => $receiving,
-        ]);
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     /**
@@ -212,10 +212,11 @@ class ReceivingController extends Controller
         $receiving = Receiving::with('material')->findOrFail($id);
 
         // Lock record if it has moved to acid testing
-        if ($receiving->status >= 2) {
+
+        if ((int) $receiving->status >= 1) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Cannot edit — this lot has already been processed downstream.',
+                'message' => 'Cannot edit — this record is already submitted.',
             ], 422);
         }
 
@@ -248,50 +249,57 @@ class ReceivingController extends Controller
             'status' => 'required|integer|in:0,1,2,3,4',
         ]);
 
-        $receiving = Receiving::findOrFail($id);
+        return DB::transaction(function () use ($request, $id) {
+            $receiving = Receiving::where('id', $id)->lockForUpdate()->firstOrFail();
+            $oldStatus = (int) $receiving->status;
+            $newStatus = (int) $request->status;
 
-        // Prevent cancelling if already in downstream process
-        if ($request->status == 4 && $receiving->status >= 2) {
+            if ($newStatus === 1 && $oldStatus !== 0) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Only Draft records can be submitted.'
+                ], 422);
+            }
+            if ($newStatus === 0 && $oldStatus >= 1) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Use the Cancel Document action to return a submitted record to Draft.'
+                ], 422);
+            }
+            if ($newStatus === 4 && $oldStatus >= 2) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Cannot cancel — lot is already in downstream processing.'
+                ], 422);
+            }
+
+            $receiving->update(['status' => $newStatus, 'updated_by' => auth()->id()]);
+
+            if ($newStatus === 1) {
+                $this->inventoryService->stockIn(
+                    $receiving->material_id,
+                    (float) $receiving->received_qty,
+                    'Receiving',
+                    $receiving->id,
+                    $receiving->lot_no,
+                    auth()->id()
+                );
+                WorkflowService::recordEvent(
+                    'receiving',
+                    $receiving->id,
+                    $receiving->lot_no,
+                    'submitted',
+                    'Receiving record submitted (Stock In posted)',
+                    auth()->id()
+                );
+            }
+
             return response()->json([
-                'status' => 'error',
-                'message' => 'Cannot cancel — lot is already in downstream processing.',
-            ], 422);
-        }
-
-        $oldStatus = $receiving->status;
-
-        $receiving->update([
-            'status' => $request->status,
-            'updated_by' => auth()->id(),
-        ]);
-
-        if ($request->status == 1 && $oldStatus != 1) {
-            $this->inventoryService->stockIn(
-                $receiving->material_id,
-                (float) $receiving->received_qty,
-                'Receiving',
-                $receiving->id,
-                $receiving->lot_no,
-                auth()->id()
-            );
-
-            WorkflowService::recordEvent(
-                'receiving',
-                $receiving->id,
-                $receiving->lot_no,
-                'submitted',
-                'Receiving record submitted (Stock In posted)',
-                auth()->id()
-            );
-        } elseif ($request->status != 1 && $oldStatus == 1) {
-            $this->inventoryService->revertTransaction('Receiving', $receiving->id, auth()->id());
-        }
-
-        return response()->json([
-            'status' => 'ok',
-            'message' => 'Status updated successfully.',
-            'data' => ['status' => $receiving->status],
-        ]);
+                'status' => 'ok',
+                'message' => 'Status updated successfully.',
+                'data' => ['status' => $receiving->status],
+            ]);
+        });
     }
 
     /**
@@ -336,7 +344,7 @@ class ReceivingController extends Controller
             'data' => $lots
         ]);
     }
-    
+
     public function getLots()
     {
         $lots = Receiving::where('is_active', 1)

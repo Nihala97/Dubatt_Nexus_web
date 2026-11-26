@@ -89,30 +89,35 @@ class BbsuBatchController extends Controller
      */
     public function index(Request $request)
     {
-        $query = BbsuBatch::with(['inputDetails', 'outputMaterials', 'powerConsumption'])
-            ->where('is_active', true);
-    
-        if ($request->filled('status'))
-            $query->where('status', $request->status);
-        if ($request->filled('category'))
-            $query->where('category', $request->category);
-        if ($request->filled('doc_date'))
-            $query->whereDate('doc_date', $request->doc_date);
-        if ($request->filled('batch_no'))
-            $query->where('batch_no', 'like', '%' . $request->batch_no . '%');
-    
-        // ✅ Add these two
-        if ($request->filled('date_from'))
-            $query->whereDate('doc_date', '>=', $request->date_from);
-        if ($request->filled('date_to'))
-            $query->whereDate('doc_date', '<=', $request->date_to);
-    
-        $batches = $query->orderByDesc('created_at')
-            ->paginate($request->get('per_page', 15));
-    
-        return response()->json(['status' => 'ok', 'data' => $batches]);
-    }
+        $search = trim((string) $request->input('search', ''));
 
+        $batches = BbsuBatch::query()
+            // ->where('is_active', true)   // keep if your current code has it
+
+            // filled() is true for "0", so the Draft filter works
+            ->when($request->filled('status'), fn($q) => $q->where('status', (int) $request->status))
+            ->when($request->filled('category'), fn($q) => $q->where('category', $request->category))
+            ->when($request->filled('date_from'), fn($q) => $q->whereDate('doc_date', '>=', $request->date_from))
+            ->when($request->filled('date_to'), fn($q) => $q->whereDate('doc_date', '<=', $request->date_to))
+
+            // Search ONLY columns that exist on this table, grouped in a closure so the
+            // OR conditions don't override the filters above.
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($q) use ($search) {
+                    $q->where('batch_no', 'like', "%{$search}%")
+                        ->orWhere('category', 'like', "%{$search}%");
+                });
+            })
+
+            ->orderByDesc('doc_date')
+            ->orderByDesc('id')
+            ->paginate((int) $request->input('per_page', 20));
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => $batches,
+        ]);
+    }
     // ══════════════════════════════════════════════════════════════════════════
     //  STORE
     // ══════════════════════════════════════════════════════════════════════════
@@ -560,7 +565,8 @@ class BbsuBatchController extends Controller
             // Check that deducting output quantities will not drive available_qty negative.
             foreach ($batch->outputMaterials as $row) {
                 $qty = (float) $row->qty;
-                if ($qty <= 0) continue;
+                if ($qty <= 0)
+                    continue;
 
                 $material = Material::where('material_code', $row->material_code)->lockForUpdate()->first();
                 if ($material) {
@@ -903,8 +909,8 @@ class BbsuBatchController extends Controller
                 'acid_pct' => $avgAcid,
             ];
         })
-        ->filter(fn($l) => $l['available_qty'] > 0 || in_array($l['lot_number'], $includeLots))
-        ->values();
+            ->filter(fn($l) => $l['available_qty'] > 0 || in_array($l['lot_number'], $includeLots))
+            ->values();
 
         return response()->json(['status' => 'ok', 'data' => $lots]);
     }
