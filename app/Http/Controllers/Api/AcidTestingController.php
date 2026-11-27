@@ -83,6 +83,49 @@ class AcidTestingController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
+    // HELPER (NEW): Can this receiving lot be used by an acid test?
+    //
+    //   • Receiving must be Submitted (1) — or "In Progress" (2) with NO live
+    //     acid test behind it (a stuck status left over from an earlier
+    //     delete/cancel — self-heals).
+    //   • No live (non-deleted, active) acid test may hold the lot.
+    //   • A status-2 lot already consumed in BBSU is not available.
+    //
+    // $ignoreAcidTestId = the acid test being edited (so it doesn't block itself).
+    // Returns an error message, or null when the lot is usable.
+    // ─────────────────────────────────────────────────────────────
+    private function lotUnavailableReason(?Receiving $receiving, ?int $ignoreAcidTestId = null): ?string
+    {
+        if (!$receiving) {
+            return 'Lot number not found in receiving records.';
+        }
+
+        $status = (int) $receiving->status;
+        if (!in_array($status, [1, 2], true)) {
+            return 'This lot has not been submitted/approved in receiving.';
+        }
+
+        $existing = AcidTesting::where('lot_number', $receiving->lot_no)
+            ->where('is_active', 1)
+            ->when($ignoreAcidTestId, fn($q) => $q->where('id', '!=', $ignoreAcidTestId))
+            ->first();
+
+        if ($existing) {
+            $label = (int) $existing->status === 0 ? 'draft' : 'submitted';
+            return "This lot is already in acid testing (status: {$label}).";
+        }
+
+        if (
+            $status === 2
+            && BbsuInputDetail::where('lot_no', $receiving->lot_no)->where('is_active', true)->exists()
+        ) {
+            return 'This lot has already been consumed in a BBSU batch.';
+        }
+
+        return null;
+    }
+
+    // ─────────────────────────────────────────────────────────────
     // GET /api/acid-testings
     // ─────────────────────────────────────────────────────────────
     public function index(Request $request)
@@ -127,15 +170,26 @@ class AcidTestingController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    // GET /api/acid-testings/available-lots
+    // GET /api/acid-testings/available-lots   (CHANGED)
+    //
+    // A lot is selectable when its receiving is Submitted (1) and NO live
+    // (not deleted, active) acid test holds it. Deleted acid tests no longer
+    // hide a lot. A receiving stuck at status 2 with no live acid test and no
+    // BBSU use is shown again (self-heal).
     // ─────────────────────────────────────────────────────────────
     public function availableLots(Request $request)
     {
-        $usedLots = AcidTesting::withTrashed()->pluck('lot_number')->toArray();
+        $liveAcidLots = AcidTesting::where('is_active', 1)->select('lot_number');
+        $bbsuLots = BbsuInputDetail::where('is_active', true)->select('lot_no');
 
         $lots = Receiving::with('supplier')
-            ->where('status', 1)
-            ->whereNotIn('lot_no', $usedLots)
+            ->where(function ($q) use ($bbsuLots) {
+                $q->where('status', 1)
+                    ->orWhere(function ($q) use ($bbsuLots) {
+                        $q->where('status', 2)->whereNotIn('lot_no', $bbsuLots);
+                    });
+            })
+            ->whereNotIn('lot_no', $liveAcidLots)
             ->when(
                 $request->search,
                 fn($q) => $q->where('lot_no', 'like', "%{$request->search}%")
@@ -156,33 +210,14 @@ class AcidTestingController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    // GET /api/acid-testings/lot-check/{lotNo}
+    // GET /api/acid-testings/lot-check/{lotNo}   (CHANGED)
     // ─────────────────────────────────────────────────────────────
     public function lotCheck($lotNo)
     {
         $receiving = Receiving::with('supplier')->where('lot_no', $lotNo)->first();
 
-        if (!$receiving) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Lot number not found in receiving records.',
-            ], 404);
-        }
-
-        if ((int) $receiving->status !== 1) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'This lot has not been submitted/approved in receiving.',
-            ], 422);
-        }
-
-        $existing = AcidTesting::where('lot_number', $lotNo)->first();
-        if ($existing) {
-            $statusLabel = (int) $existing->status === 0 ? 'draft' : 'submitted';
-            return response()->json([
-                'status' => 'error',
-                'message' => "This lot is already in acid testing (status: {$statusLabel}).",
-            ], 422);
+        if ($reason = $this->lotUnavailableReason($receiving)) {
+            return response()->json(['status' => 'error', 'message' => $reason], $receiving ? 422 : 404);
         }
 
         return response()->json([
@@ -217,7 +252,7 @@ class AcidTestingController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    // POST /api/acid-testings
+    // POST /api/acid-testings   (CHANGED: atomic, re-checks lot availability)
     // ─────────────────────────────────────────────────────────────
     public function store(Request $request)
     {
@@ -240,69 +275,70 @@ class AcidTestingController extends Controller
             'details.*.drained_weight' => 'nullable|numeric|min:0',
         ]);
 
-        if (AcidTesting::where('lot_number', $request->lot_number)->exists()) {
+        // Lock the receiving row, re-check availability, create, reserve the lot.
+        return DB::transaction(function () use ($request) {
+            $receiving = Receiving::where('lot_no', $request->lot_number)->lockForUpdate()->first();
+
+            if ($reason = $this->lotUnavailableReason($receiving)) {
+                return response()->json(['status' => 'error', 'message' => $reason], 422);
+            }
+
+            $netAvgAcidPct = $this->computeNetAvgAcidPct($request->details);
+
+            $header = AcidTesting::create([
+                'test_date' => $request->test_date,
+                'lot_number' => $request->lot_number,
+                'supplier_id' => $request->supplier_id,
+                'vehicle_number' => $request->vehicle_number,
+                'avg_pallet_weight' => $request->avg_pallet_weight,
+                'foreign_material_weight' => $request->foreign_material_weight ?? 0,
+                'invoice_qty' => $request->invoice_qty,
+                'received_qty' => $request->received_qty,
+                'avg_pallet_and_foreign_weight' => $request->avg_pallet_and_foreign_weight,
+                'net_avg_acid_pct' => $netAvgAcidPct,
+                'status' => 0,
+                'is_active' => true,
+                'created_by' => auth()->id(),
+                'updated_by' => auth()->id(),
+            ]);
+
+            $this->syncDetails($header, $request->details, $netAvgAcidPct);
+
+            // Reserve the lot
+            $receiving->update(['status' => 2, 'updated_by' => auth()->id()]);
+
+            WorkflowService::recordEvent(
+                'acid_testing',
+                $header->id,
+                $header->lot_number,
+                'created',
+                'Acid test record created as Draft',
+                auth()->id()
+            );
+
             return response()->json([
-                'status' => 'error',
-                'message' => 'This lot already has an acid test record.',
-            ], 422);
-        }
-
-        $netAvgAcidPct = $this->computeNetAvgAcidPct($request->details);
-
-        $header = AcidTesting::create([
-            'test_date' => $request->test_date,
-            'lot_number' => $request->lot_number,
-            'supplier_id' => $request->supplier_id,
-            'vehicle_number' => $request->vehicle_number,
-            'avg_pallet_weight' => $request->avg_pallet_weight,
-            'foreign_material_weight' => $request->foreign_material_weight ?? 0,
-            'invoice_qty' => $request->invoice_qty,
-            'received_qty' => $request->received_qty,
-            'avg_pallet_and_foreign_weight' => $request->avg_pallet_and_foreign_weight,
-            'net_avg_acid_pct' => $netAvgAcidPct,
-            'status' => 0,
-            'is_active' => true,
-            'created_by' => auth()->id(),
-            'updated_by' => auth()->id(),
-        ]);
-
-        $this->syncDetails($header, $request->details, $netAvgAcidPct);
-
-        Receiving::where('lot_no', $request->lot_number)
-            ->update(['status' => 2, 'updated_by' => auth()->id()]);
-
-        WorkflowService::recordEvent(
-            'acid_testing',
-            $header->id,
-            $header->lot_number,
-            'created',
-            'Acid test record created as Draft',
-            auth()->id()
-        );
-
-        return response()->json([
-            'status' => 'ok',
-            'message' => 'Acid test saved successfully.',
-            'data' => $header->load('details', 'supplier'),
-        ], 201);
+                'status' => 'ok',
+                'message' => 'Acid test saved successfully.',
+                'data' => $header->load('details', 'supplier'),
+            ], 201);
+        });
     }
 
     // ─────────────────────────────────────────────────────────────
-    // PUT /api/acid-testings/{id}
+    // PUT /api/acid-testings/{id}   (CHANGED)
+    //
+    // Now supports CHANGING THE LOT on a draft:
+    //   old lot's receiving → back to Submitted (1)
+    //   new lot's receiving → In Progress (2)
+    //   supplier / vehicle / invoice qty / received qty are taken from the
+    //   NEW receiving record (not from the browser).
     // ─────────────────────────────────────────────────────────────
     public function update(Request $request, $id)
     {
-        $header = AcidTesting::findOrFail($id);
-
-        if ((int) $header->status >= 1) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Cannot edit — record is already submitted.',
-            ], 422);
-        }
-
+        \Log::info('AcidTesting update', ['id' => $id, 'incoming_lot' => $request->lot_number, 'header_lot' => AcidTesting::find($id)?->lot_number]);
         $request->validate([
             'test_date' => 'sometimes|required|date',
+            'lot_number' => 'sometimes|required|string|exists:receivings,lot_no',
             'avg_pallet_weight' => 'sometimes|required|numeric|min:0',
             'foreign_material_weight' => 'nullable|numeric|min:0',
             'vehicle_number' => 'nullable|string|max:50',
@@ -316,33 +352,87 @@ class AcidTestingController extends Controller
             'details.*.drained_weight' => 'nullable|numeric|min:0',
         ]);
 
-        $netAvgAcidPct = $request->has('details')
-            ? $this->computeNetAvgAcidPct($request->details)
-            : (float) $header->net_avg_acid_pct;
+        return DB::transaction(function () use ($request, $id) {
+            $header = AcidTesting::where('id', $id)->lockForUpdate()->firstOrFail();
 
-        $header->update(array_merge(
-            $request->only([
-                'test_date',
-                'avg_pallet_weight',
-                'foreign_material_weight',
-                'avg_pallet_and_foreign_weight',
-                'vehicle_number',
-            ]),
-            [
-                'net_avg_acid_pct' => $netAvgAcidPct,
-                'updated_by' => auth()->id(),
-            ]
-        ));
+            if ((int) $header->status >= 1) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Cannot edit — record is already submitted.',
+                ], 422);
+            }
 
-        if ($request->has('details')) {
-            $this->syncDetails($header, $request->details, $netAvgAcidPct);
-        }
+            // ── Lot change ───────────────────────────────────────
+            $lotChanges = [];
+            $newLot = $request->filled('lot_number') ? trim((string) $request->lot_number) : $header->lot_number;
 
-        return response()->json([
-            'status' => 'ok',
-            'message' => 'Acid test updated successfully.',
-            'data' => $header->fresh(['details', 'supplier']),
-        ]);
+            if ($newLot !== $header->lot_number) {
+                $oldLot = $header->lot_number;
+
+                $newReceiving = Receiving::where('lot_no', $newLot)->lockForUpdate()->first();
+                if ($reason = $this->lotUnavailableReason($newReceiving, (int) $header->id)) {
+                    return response()->json(['status' => 'error', 'message' => $reason], 422);
+                }
+
+                // Release the old lot (only if it is still marked In Progress)
+                Receiving::where('lot_no', $oldLot)->where('status', 2)
+                    ->update(['status' => 1, 'updated_by' => auth()->id()]);
+
+                // Reserve the new lot
+                $newReceiving->update(['status' => 2, 'updated_by' => auth()->id()]);
+
+                // Header values always come from the new receiving record
+                $lotChanges = [
+                    'lot_number' => $newLot,
+                    'supplier_id' => $newReceiving->supplier_id,
+                    'vehicle_number' => $newReceiving->vehicle_no ?? $newReceiving->vehicle_number,
+                    'invoice_qty' => $newReceiving->invoice_qty,
+                    'received_qty' => $newReceiving->received_qty,
+                ];
+
+                try {
+                    WorkflowService::recordEvent(
+                        'acid_testing',
+                        $header->id,
+                        $newLot,
+                        'lot_changed',
+                        "Lot changed from {$oldLot} to {$newLot}",
+                        auth()->id()
+                    );
+                } catch (\Throwable $e) {
+                    \Log::warning("AcidTesting #{$header->id}: workflow event for lot change failed: " . $e->getMessage());
+                }
+            }
+
+            $netAvgAcidPct = $request->has('details')
+                ? $this->computeNetAvgAcidPct($request->details)
+                : (float) $header->net_avg_acid_pct;
+
+            $header->update(array_merge(
+                $request->only([
+                    'test_date',
+                    'avg_pallet_weight',
+                    'foreign_material_weight',
+                    'avg_pallet_and_foreign_weight',
+                    'vehicle_number',
+                ]),
+                $lotChanges,   // overrides vehicle_number etc. when the lot changed
+                [
+                    'net_avg_acid_pct' => $netAvgAcidPct,
+                    'updated_by' => auth()->id(),
+                ]
+            ));
+
+            if ($request->has('details')) {
+                $this->syncDetails($header, $request->details, $netAvgAcidPct);
+            }
+
+            return response()->json([
+                'status' => 'ok',
+                'message' => 'Acid test updated successfully.',
+                'data' => $header->fresh(['details', 'supplier']),
+            ]);
+        });
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -480,26 +570,29 @@ class AcidTestingController extends Controller
     }
 
     // ─────────────────────────────────────────────────────────────
-    // DELETE /api/acid-testings/{id}
+    // DELETE /api/acid-testings/{id}   (CHANGED: atomic, releases lot only if still In Progress)
     // ─────────────────────────────────────────────────────────────
     public function destroy($id)
     {
-        $header = AcidTesting::findOrFail($id);
+        return DB::transaction(function () use ($id) {
+            $header = AcidTesting::where('id', $id)->lockForUpdate()->firstOrFail();
 
-        if ((int) $header->status >= 1) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Cannot delete a submitted record.',
-            ], 422);
-        }
+            if ((int) $header->status >= 1) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Cannot delete a submitted record.',
+                ], 422);
+            }
 
-        Receiving::where('lot_no', $header->lot_number)
-            ->update(['status' => 1, 'updated_by' => auth()->id()]);
+            // Release the lot (only if it is still marked In Progress)
+            Receiving::where('lot_no', $header->lot_number)->where('status', 2)
+                ->update(['status' => 1, 'updated_by' => auth()->id()]);
 
-        $header->details()->delete();
-        $header->delete();
+            $header->details()->delete();
+            $header->delete();
 
-        return response()->json(['status' => 'ok', 'message' => 'Deleted successfully.']);
+            return response()->json(['status' => 'ok', 'message' => 'Deleted successfully.']);
+        });
     }
 
     /**
@@ -562,9 +655,11 @@ class AcidTestingController extends Controller
                 } else {
                     $key = $detail->ulab_type ?: $detail->stock_code;
                 }
-                if (!$key) continue;
+                if (!$key)
+                    continue;
                 $netWt = (float) $detail->net_weight;
-                if ($netWt <= 0) continue;
+                if ($netWt <= 0)
+                    continue;
                 $groupedOutputs[$key] = ($groupedOutputs[$key] ?? 0.0) + $netWt;
             }
 
