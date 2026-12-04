@@ -165,6 +165,7 @@ Route::middleware('auth:sanctum')->group(function () {
           Route::post('/{id}/submit', [BbsuBatchController::class, 'submit'])->middleware('module:bbsu,can_edit');
           Route::post('/{id}/cancel', [BbsuBatchController::class, 'cancel'])->middleware('module:bbsu,can_cancel');
           Route::get('/{id}/workflow', [BbsuBatchController::class, 'workflow']);
+          Route::get('/{id}/report-view', [BbsuBatchController::class, 'reportView']);
           Route::get('/{bbsu_batch}', [BbsuBatchController::class, 'show']);
           Route::put('/{bbsu_batch}', [BbsuBatchController::class, 'update'])->middleware('module:bbsu,can_edit');
           Route::delete('/{bbsu_batch}', [BbsuBatchController::class, 'destroy'])->middleware('module:bbsu,can_delete');
@@ -269,6 +270,7 @@ Route::middleware('auth:sanctum')->group(function () {
           Route::get('bbsu/drilldown', [\App\Http\Controllers\Api\ReportController::class, 'bbsuDrilldown'])
                ->middleware('module:bbsu_dashboard')
                ->name('bbsu.drilldown');
+
 
           Route::get('smelting/dashboard', [\App\Http\Controllers\Api\ReportController::class, 'smeltingDashboard'])
                ->name('smelting.dashboard');

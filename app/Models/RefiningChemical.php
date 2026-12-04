@@ -10,6 +10,7 @@ class RefiningChemical extends Model
         'refining_batch_id',
         'chemical_id',
         'ref_batch_id',
+        'ref_batch_no',
         'qty',
         'smelting_batch_id',
         'smelting_batch_no',

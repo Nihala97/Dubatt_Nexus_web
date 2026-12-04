@@ -15,6 +15,7 @@ use App\Models\AcidTesting;
 use App\Models\Material;
 use App\Models\StockLedger;
 use App\Models\SmeltingRawMaterial;
+use App\Models\Company;
 use App\Services\InventoryService;
 use App\Services\WorkflowService;
 use Illuminate\Http\JsonResponse;
@@ -978,5 +979,239 @@ class BbsuBatchController extends Controller
             ->get();
 
         return response()->json(['status' => 'ok', 'data' => $lots]);
+    }
+
+    /**
+     * GET /api/bbsu-batches/{id}/report-view
+     * Eager loads all BBSU batch data for the read-only report view page.
+     */
+    public function reportView($id): JsonResponse
+    {
+        $batch = BbsuBatch::where('is_active', 1)
+            ->with([
+                'inputDetails' => fn($q) => $q->where('is_active', 1),
+                'outputMaterials' => fn($q) => $q->where('is_active', 1)->with('material'),
+                'powerConsumption' => fn($q) => $q->where('is_active', 1),
+                'createdBy:id,name,username,email',
+                'updatedBy:id,name,username,email',
+            ])
+            ->findOrFail($id);
+
+        $status = (int) $batch->status;
+        if ($status === 0 || $status === 4) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'This batch is in Draft or Cancelled status and cannot be viewed in Report mode.',
+                'batch_status' => $status,
+            ], 422);
+        }
+
+        // Timeline
+        $timeline = WorkflowService::getTimeline('bbsu', $batch->id);
+
+        // Company
+        $company = Company::first();
+
+        // Extra lot details for input details (similar to edit page eye icon)
+        $lotNumbers = $batch->inputDetails->pluck('lot_no')->unique()->filter()->values()->all();
+        $lotDetailsMap = [];
+
+        if (!empty($lotNumbers)) {
+            $acidTests = AcidTesting::whereIn('lot_number', $lotNumbers)->get()->keyBy('lot_number');
+            $acidTestIds = $acidTests->pluck('id')->filter()->all();
+            $percentageDetails = AcidTestPercentageDetail::whereIn('acid_test_id', $acidTestIds)
+                ->where('is_active', 1)
+                ->get()
+                ->groupBy('acid_test_id');
+
+            foreach ($batch->inputDetails as $detail) {
+                $lotNo = (string) $detail->lot_no;
+                $at = $acidTests->get($lotNo);
+                $breakdown = is_array($detail->material_breakdown)
+                    ? $detail->material_breakdown
+                    : json_decode($detail->material_breakdown ?? '{}', true);
+
+                $items = [];
+                if ($at && isset($percentageDetails[$at->id])) {
+                    $pRows = $percentageDetails[$at->id];
+                    // Build lookup by ulab_type
+                    $lookup = [];
+                    foreach ($pRows as $pr) {
+                        $code = (string) $pr->ulab_type;
+                        if (!isset($lookup[$code])) {
+                            $cond = $pr->stockCondition;
+                            $lookup[$code] = [
+                                'description' => $pr->remarks ?: ($cond?->description ?? $code),
+                                'acid_pct' => (float) ($pr->avg_acid_pct ?? 0),
+                            ];
+                        }
+                    }
+
+                    if (is_array($breakdown) && count($breakdown) > 0) {
+                        foreach ($breakdown as $uCode => $qVal) {
+                            $assigned = (float) $qVal;
+                            if ($assigned <= 0) continue;
+                            $info = $lookup[(string) $uCode] ?? [
+                                'description' => (string) $uCode,
+                                'acid_pct' => 0.0,
+                            ];
+                            $items[] = [
+                                'lot_no' => $lotNo,
+                                'material_name' => $info['description'],
+                                'acid_pct' => (float) $info['acid_pct'],
+                                'assigned_qty' => $assigned,
+                            ];
+                        }
+                    } else {
+                        // Aggregate fallback
+                        $items[] = [
+                            'lot_no' => $lotNo,
+                            'material_name' => 'ULAB scrap battery',
+                            'acid_pct' => (float) $detail->acid_percentage,
+                            'assigned_qty' => (float) $detail->quantity,
+                        ];
+                    }
+                }
+
+                $lotDetailsMap[$detail->id] = $items;
+            }
+        }
+
+        // Output materials mapped by key
+        $outputRows = [];
+        $yieldPp = 0.0;
+        $yieldAbs = 0.0;
+        $yieldSep = 0.0;
+        $qtyGrids = 0.0;
+        $qtyPaste = 0.0;
+        $qtyFines = 0.0;
+        $totalOutputQty = 0.0;
+        $totalYieldPct = 0.0;
+
+        foreach ($batch->outputMaterials as $om) {
+            $code = (string) $om->material_code;
+            $key = BbsuOutputMaterial::MATERIAL_KEYS[$code] ?? $code;
+            $name = $om->material?->secondary_name ?: ($om->material?->material_name ?: $code);
+            $qty = (float) $om->qty;
+            $yield = (float) $om->yield_pct;
+
+            $totalOutputQty += $qty;
+            $totalYieldPct += $yield;
+
+            if ($key === 'pp_chips') $yieldPp = $yield;
+            if ($key === 'abs_chips') $yieldAbs = $yield;
+            if ($key === 'separator') $yieldSep = $yield;
+            if ($key === 'metallic') $qtyGrids = $qty;
+            if ($key === 'paste') $qtyPaste = $qty;
+            if ($key === 'fines') $qtyFines = $qty;
+
+            $outputRows[] = [
+                'material_code' => $code,
+                'key' => $key,
+                'material_name' => $name,
+                'qty' => $qty,
+                'yield_pct' => $yield,
+            ];
+        }
+
+        // Recovery calculations
+        $totalInput = (float) $batch->inputDetails->sum('quantity');
+        $yieldSumFraction = ($yieldPp + $yieldAbs + $yieldSep) / 100.0;
+        $expectedOutput = max(0, $totalInput - ($totalInput * $yieldSumFraction));
+        $expectedPasteFines = $expectedOutput * 0.59;
+        $expectedGrids = $expectedOutput * 0.41;
+
+        $actualOutput = $qtyGrids + $qtyPaste + $qtyFines;
+        $actualPasteFines = $qtyPaste + $qtyFines;
+        $actualGrids = $qtyGrids;
+
+        $recovery = [
+            'expected_output_qty' => round($expectedOutput, 2),
+            'expected_paste_fines' => round($expectedPasteFines, 2),
+            'expected_grids' => round($expectedGrids, 2),
+            'actual_output_qty' => round($actualOutput, 2),
+            'actual_paste_fines' => round($actualPasteFines, 2),
+            'actual_grids' => round($actualGrids, 2),
+            'variance_output' => round($actualOutput - $expectedOutput, 2),
+            'variance_paste_fines' => round($actualPasteFines - $expectedPasteFines, 2),
+            'variance_grids' => round($actualGrids - $expectedGrids, 2),
+        ];
+
+        // Weighted avg acid % for input
+        $totalInputAcidProduct = 0.0;
+        foreach ($batch->inputDetails as $detail) {
+            $totalInputAcidProduct += ((float) $detail->quantity) * ((float) $detail->acid_percentage);
+        }
+        $weightedAvgAcidPct = $totalInput > 0 ? ($totalInputAcidProduct / $totalInput) : 0.0;
+
+        // Clean batch object hiding internal keys
+        $cleanBatch = [
+            'id' => $batch->id,
+            'batch_no' => $batch->batch_no,
+            'doc_date' => $batch->doc_date ? $batch->doc_date->format('Y-m-d') : null,
+            'start_time' => $batch->start_time ? $batch->start_time->format('Y-m-d H:i:s') : null,
+            'end_time' => $batch->end_time ? $batch->end_time->format('Y-m-d H:i:s') : null,
+            'category' => $batch->category,
+            'status' => $status,
+            'status_label' => match($status) {
+                0 => 'Draft',
+                1, 2 => 'Submitted',
+                3 => 'Completed',
+                4 => 'Cancelled',
+                default => 'Unknown'
+            },
+            'created_by' => $batch->createdBy ? [
+                'id' => $batch->createdBy->id,
+                'name' => $batch->createdBy->name,
+                'username' => $batch->createdBy->username,
+            ] : null,
+            'updated_by' => $batch->updatedBy ? [
+                'id' => $batch->updatedBy->id,
+                'name' => $batch->updatedBy->name,
+                'username' => $batch->updatedBy->username,
+            ] : null,
+            'created_at' => $batch->created_at ? $batch->created_at->format('Y-m-d H:i:s') : null,
+            'updated_at' => $batch->updated_at ? $batch->updated_at->format('Y-m-d H:i:s') : null,
+            'remarks' => $batch->remarks ?? null,
+            'attachments' => $batch->attachments ?? [],
+        ];
+
+        $cleanInputs = $batch->inputDetails->map(function ($d, $idx) use ($lotDetailsMap) {
+            return [
+                'sr' => $idx + 1,
+                'id' => $d->id,
+                'lot_no' => $d->lot_no,
+                'quantity' => (float) $d->quantity,
+                'acid_percentage' => (float) $d->acid_percentage,
+                'lot_details' => $lotDetailsMap[$d->id] ?? [],
+            ];
+        });
+
+        $cleanPower = $batch->powerConsumption ? [
+            'initial_power' => (float) $batch->powerConsumption->initial_power,
+            'final_power' => (float) $batch->powerConsumption->final_power,
+            'total_power_consumption' => (float) $batch->powerConsumption->total_power_consumption,
+        ] : null;
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => [
+                'batch' => $cleanBatch,
+                'inputs' => $cleanInputs,
+                'input_totals' => [
+                    'total_qty' => round($totalInput, 3),
+                    'weighted_avg_acid_pct' => round($weightedAvgAcidPct, 3),
+                ],
+                'outputs' => $outputRows,
+                'output_totals' => [
+                    'total_qty' => round($totalOutputQty, 3),
+                    'total_yield_pct' => round($totalYieldPct, 2),
+                ],
+                'recovery' => $recovery,
+                'power' => $cleanPower,
+                'timeline' => $timeline,
+                'company' => $company,
+            ],
+        ]);
     }
 }

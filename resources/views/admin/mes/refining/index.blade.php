@@ -102,6 +102,7 @@
     $reqFrom   = request('date_from', '');
     $reqTo     = request('date_to', '');
     $reqSearch = request('search', '');
+    $reqPotNo  = request('pot_no', '');
 
     $query = RefiningBatch::with('material')->where('is_active', true);
 
@@ -116,9 +117,16 @@
         $query->whereDate('date', '<=', $reqTo);
     }
     if ($reqSearch !== '') {
-        $query->where('batch_no', 'like', "%{$reqSearch}%");
+        $query->where(function ($q) use ($reqSearch) {
+            $q->where('batch_no', 'like', "%{$reqSearch}%")
+              ->orWhere('pot_no', 'like', "%{$reqSearch}%");
+        });
+    }
+    if ($reqPotNo !== '') {
+        $query->where('pot_no', 'like', "%{$reqPotNo}%");
     }
 
+    /** @var \Illuminate\Pagination\LengthAwarePaginator $batches */
     $batches = $query->orderByDesc('created_at')->paginate(20)->withQueryString();
 
     // Stat counts — always unfiltered
@@ -137,6 +145,7 @@
     if ($reqFrom   !== '') $activeFilters++;
     if ($reqTo     !== '') $activeFilters++;
     if ($reqSearch !== '') $activeFilters++;
+    if ($reqPotNo  !== '') $activeFilters++;
 @endphp
 
 {{-- Page Header --}}
@@ -227,6 +236,12 @@
                            oninput="debounceSearch()">
                 </div>
 
+                <div class="filter-group">
+                    <label>Pot No</label>
+                    <input type="text" name="pot_no" id="potNoInput"
+                           value="{{ $reqPotNo }}" placeholder="Pot no…">
+                </div>
+
             </div>
             <div class="filter-actions">
                 <button type="submit" class="btn btn-primary btn-sm">Apply</button>
@@ -257,7 +272,7 @@
             <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <input type="text" name="search" id="searchInputRow"
                    value="{{ $reqSearch }}"
-                   placeholder="Quick search batch no…"
+                   placeholder="Quick search batch no / pot no…"
                    oninput="debounceSearchRow()">
         </div>
         <div class="result-count">{{ $batches->total() }} records</div>
@@ -292,7 +307,7 @@
                     </a>
                 </td>
                 <td>{{ $b->pot_no ?? '—' }}</td>
-                <td>{{ $b->material?->name ?? '—' }}</td>
+                <td>{{ $b->material?->material_name ?? $b->material?->secondary_name ?? '—' }}</td>
                 <td>{{ $b->date?->format('d M Y') ?? '—' }}</td>
                 <td>{{ $b->lpg_consumption         ? number_format($b->lpg_consumption, 3)         . ' m³'  : '—' }}</td>
                 <td>{{ $b->electricity_consumption ? number_format($b->electricity_consumption, 3) . ' kWh' : '—' }}</td>

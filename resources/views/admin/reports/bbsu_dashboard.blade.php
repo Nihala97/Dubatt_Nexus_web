@@ -721,6 +721,16 @@
             color: #065f46
         }
 
+        .st-submitted {
+            background: #d1fae5;
+            color: #065f46
+        }
+
+        .st-draft {
+            background: #e2e8f0;
+            color: #475569
+        }
+
         .st-progress {
             background: #dbeafe;
             color: #1e40af
@@ -734,6 +744,54 @@
         .st-cancelled {
             background: #fee2e2;
             color: #991b1b
+        }
+
+        /* Action Column & Button */
+        .th-actions, .td-actions {
+            position: sticky;
+            right: 0;
+            background: #fff;
+            z-index: 2;
+            width: 70px;
+            min-width: 70px;
+            max-width: 70px;
+            text-align: center;
+            box-shadow: -2px 0 6px rgba(0,0,0,0.04);
+        }
+        .dt thead th.th-actions {
+            background: var(--gl);
+            z-index: 3;
+        }
+        .dt tbody tr:hover td.td-actions {
+            background: #f5f8fc;
+        }
+        .act-btn {
+            width: 28px;
+            height: 28px;
+            border-radius: 7px;
+            border: 1.5px solid var(--bdr);
+            background: var(--white);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            color: var(--txtmu);
+            text-decoration: none;
+            transition: all 0.15s ease;
+        }
+        .act-btn:hover {
+            border-color: var(--g);
+            color: var(--g);
+            background: #f0fdf4;
+        }
+        .act-btn svg {
+            width: 14px;
+            height: 14px;
+            stroke: currentColor;
+            fill: none;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
         }
 
         .mat-pill {
@@ -1187,10 +1245,10 @@
                                 <polyline points="12 6 12 12 16 14" />
                             </svg><select id="f_status" onchange="onFilterChange()">
                                 <option value="">All</option>
-                                <option value="0">Pending</option>
-                                <option value="1">In Progress</option>
-                                <option value="2">Completed</option>
-                                <option value="3">Cancelled</option>
+                                <option value="0">Draft</option>
+                                <option value="1">Submitted</option>
+                                <option value="3">Completed</option>
+                                <option value="4">Cancelled</option>
                             </select></div>
                     </div>
                     <div class="field"><label>Rows per page</label>
@@ -1275,11 +1333,12 @@
                                         <polyline points="6 9 12 15 18 9" />
                                     </svg></span></th>
                             <th>Output Materials</th>
+                            <th class="th-actions" style="text-align:center">Action</th>
                         </tr>
                     </thead>
                     <tbody id="reportBody">
                         <tr class="state-row">
-                            <td colspan="12"><span class="spinner"></span>Loading…</td>
+                            <td colspan="13"><span class="spinner"></span>Loading…</td>
                         </tr>
                     </tbody>
                     <tfoot id="reportFoot" style="display:none">
@@ -1288,7 +1347,7 @@
                                 style="text-align:right;font-size:10.5px;letter-spacing:.5px;color:var(--txtmu)">PAGE TOTAL
                             </td>
                             <td class="num" id="footInput"></td>
-                            <td colspan="5"></td>
+                            <td colspan="6"></td>
                         </tr>
                     </tfoot>
                 </table>
@@ -1336,8 +1395,8 @@
         let dashMonth = new Date().getMonth() + 1;
         let dashYear = new Date().getFullYear();
 
-        const STATUS_MAP = { 0: 'Pending', 1: 'In Progress', 2: 'Completed', 3: 'Cancelled' };
-        const STATUS_CLS = { 0: 'st-pending', 1: 'st-progress', 2: 'st-completed', 3: 'st-cancelled' };
+        const STATUS_MAP = { 0: 'Draft', 1: 'Submitted', 2: 'Submitted', 3: 'Completed', 4: 'Cancelled' };
+        const STATUS_CLS = { 0: 'st-draft', 1: 'st-submitted', 2: 'st-submitted', 3: 'st-completed', 4: 'st-cancelled' };
         const COLORS = ['#1560bd', '#00b4aa', '#e8a020', '#dc3545', '#6f42c1', '#28a745', '#fd7e14'];
 
         // ── INIT ──────────────────────────────────────────────────────────
@@ -1354,7 +1413,9 @@
             document.getElementById('dashMonthPicker').value = dashMonth;
 
             await loadFilters();
-            await loadReport();
+            // Restore filters if returning from view page (after category options loaded)
+            restoreFiltersFromSession();
+            await loadReport(currentPage);
             await loadDashboard();
             await loadChart();
         })();
@@ -1458,11 +1519,11 @@
             }
 
             tbody.innerHTML = batches.map(b => {
-                const statusNum = b.status ?? 2;
-                const statusMap = { 0: 'Pending', 1: 'Processing', 2: 'Completed', 3: 'Cancelled' };
-                const statusCls = { 0: 'st-pending', 1: 'st-progress', 2: 'st-completed', 3: 'st-cancelled' };
-                const statusLabel = statusMap[statusNum] ?? 'Completed';
-                const statusClass = statusCls[statusNum] ?? 'st-completed';
+                const statusNum = Number(b.status ?? 0);
+                const statusMap = { 0: 'Draft', 1: 'Submitted', 2: 'Submitted', 3: 'Completed', 4: 'Cancelled' };
+                const statusCls = { 0: 'st-draft', 1: 'st-submitted', 2: 'st-submitted', 3: 'st-completed', 4: 'st-cancelled' };
+                const statusLabel = statusMap[statusNum] ?? 'Draft';
+                const statusClass = statusCls[statusNum] ?? 'st-draft';
 
                 const acidVal = parseFloat(b.avg_acid ?? 0);
                 const acidCls = acidVal > 10 ? 'acid-high' : acidVal > 7 ? 'acid-mid' : 'acid-ok';
@@ -1709,27 +1770,38 @@
 
         function renderTable(rows, meta) {
             const tbody = document.getElementById('reportBody'), tfoot = document.getElementById('reportFoot');
-            if (!rows.length) { tbody.innerHTML = `<tr class="state-row"><td colspan="12">No records found.</td></tr>`; tfoot.style.display = 'none'; document.getElementById('tableCaption').textContent = ''; return; }
+            if (!rows.length) { tbody.innerHTML = `<tr class="state-row"><td colspan="13">No records found.</td></tr>`; tfoot.style.display = 'none'; document.getElementById('tableCaption').textContent = ''; return; }
             let totalInput = 0;
             const offset = ((meta?.current_page || 1) - 1) * (meta?.per_page || 50);
             tbody.innerHTML = rows.map((r, i) => {
                 totalInput += parseFloat(r.total_input_qty || 0);
-                const badge = `<span class="badge-status ${STATUS_CLS[r.status] || 'st-pending'}">● ${escHtml(r.status_label)}</span>`;
+                const statusNum = Number(r.status);
+                const badge = `<span class="badge-status ${STATUS_CLS[statusNum] || 'st-draft'}">● ${escHtml(r.status_label)}</span>`;
                 const mats = (r.output_materials || []).map(m => `<span class="mat-pill">${escHtml(m.material_name || m.material_code)}: ${fmtNum(m.qty)}</span>`).join('') || '—';
+
+                // View button: shown only when status is 1, 2, or 3 (Submitted / Completed)
+                const canView = (statusNum === 1 || statusNum === 2 || statusNum === 3);
+                const viewBtn = canView
+                    ? `<a href="/admin/reports/bbsu/${r.id}" onclick="saveFiltersToSession()" class="act-btn" title="View Batch Report" data-permission="bbsu_dashboard">
+                        <svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                       </a>`
+                    : `<span style="color:var(--txtmu);font-size:12px">—</span>`;
+
                 return `<tr>
-                                                                                                        <td>${offset + i + 1} &nbsp;<small style="color:var(--txtmu)">${escHtml(r.doc_date)}</small></td>
-                                                                                                        <td style="font-weight:600">${escHtml(r.batch_no)}</td>
-                                                                                                        <td>${escHtml(r.category)}</td>
-                                                                                                        <td>${escHtml(r.start_time)}</td>
-                                                                                                        <td>${escHtml(r.end_time)}</td>
-                                                                                                        <td style="text-align:center">${badge}</td>
-                                                                                                        <td class="num">${fmtNum(r.total_input_qty)}</td>
-                                                                                                        <td class="num">${fmtNum(r.avg_acid_pct)}%</td>
-                                                                                                        <td class="num">${fmtNum(r.initial_power)}</td>
-                                                                                                        <td class="num">${fmtNum(r.final_power)}</td>
-                                                                                                        <td class="num">${fmtNum(r.total_power_hrs)}</td>
-                                                                                                        <td>${mats}</td>
-                                                                                                    </tr>`;
+                            <td>${offset + i + 1} &nbsp;<small style="color:var(--txtmu)">${escHtml(r.doc_date)}</small></td>
+                            <td style="font-weight:600">${escHtml(r.batch_no)}</td>
+                            <td>${escHtml(r.category)}</td>
+                            <td>${escHtml(r.start_time)}</td>
+                            <td>${escHtml(r.end_time)}</td>
+                            <td style="text-align:center">${badge}</td>
+                            <td class="num">${fmtNum(r.total_input_qty)}</td>
+                            <td class="num">${fmtNum(r.avg_acid_pct)}%</td>
+                            <td class="num">${fmtNum(r.initial_power)}</td>
+                            <td class="num">${fmtNum(r.final_power)}</td>
+                            <td class="num">${fmtNum(r.total_power_hrs)}</td>
+                            <td>${mats}</td>
+                            <td class="td-actions">${viewBtn}</td>
+                        </tr>`;
             }).join('');
             document.getElementById('footInput').textContent = fmtNum(totalInput);
             tfoot.style.display = '';
@@ -1753,8 +1825,48 @@
         function updateSortHeaders() { document.querySelectorAll('#reportTable thead th').forEach(th => { th.classList.remove('sort-asc', 'sort-desc'); if (th.dataset.col === currentSort) th.classList.add(currentDir === 'asc' ? 'sort-asc' : 'sort-desc'); }); }
         function onFilterChange() { clearTimeout(filterTimer); filterTimer = setTimeout(() => loadReport(1), 350); }
         function resetFilters() { ['f_date_from', 'f_date_to', 'f_batch_no'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });['f_category', 'f_status'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; }); document.getElementById('f_per_page').value = '50'; currentSort = 'doc_date'; currentDir = 'desc'; loadReport(1); }
-        function setLoading(on) { if (on) { document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="12"><span class="spinner"></span>Loading…</td></tr>`; document.getElementById('reportFoot').style.display = 'none'; document.getElementById('pagBar').style.display = 'none'; } }
-        function renderError() { document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="12" style="color:var(--err)">Failed to load data.</td></tr>`; }
+        function setLoading(on) { if (on) { document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="13"><span class="spinner"></span>Loading…</td></tr>`; document.getElementById('reportFoot').style.display = 'none'; document.getElementById('pagBar').style.display = 'none'; } }
+        function renderError() { document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="13" style="color:var(--err)">Failed to load data.</td></tr>`; }
+
+        // ── SESSION STORAGE FOR FILTERS (Keep filters on back) ──
+        function saveFiltersToSession() {
+            const filters = {
+                date_from: document.getElementById('f_date_from')?.value || '',
+                date_to: document.getElementById('f_date_to')?.value || '',
+                category: document.getElementById('f_category')?.value || '',
+                batch_no: document.getElementById('f_batch_no')?.value || '',
+                status: document.getElementById('f_status')?.value || '',
+                per_page: document.getElementById('f_per_page')?.value || '50',
+                sort_by: currentSort,
+                sort_dir: currentDir,
+                page: currentPage,
+                active_tab: 'report',
+            };
+            sessionStorage.setItem('bbsu_report_filters', JSON.stringify(filters));
+        }
+
+        function restoreFiltersFromSession() {
+            try {
+                const raw = sessionStorage.getItem('bbsu_report_filters');
+                if (!raw) return;
+                const filters = JSON.parse(raw);
+                if (filters.date_from) document.getElementById('f_date_from').value = filters.date_from;
+                if (filters.date_to) document.getElementById('f_date_to').value = filters.date_to;
+                if (filters.batch_no) document.getElementById('f_batch_no').value = filters.batch_no;
+                if (filters.status) document.getElementById('f_status').value = filters.status;
+                if (filters.per_page) document.getElementById('f_per_page').value = filters.per_page;
+                if (filters.sort_by) currentSort = filters.sort_by;
+                if (filters.sort_dir) currentDir = filters.sort_dir;
+                if (filters.page) currentPage = Number(filters.page);
+                if (filters.active_tab === 'report') {
+                    // switch tab to report automatically
+                    const reportBtn = document.querySelectorAll('.tab-btn')[1];
+                    if (reportBtn) switchTab('report', reportBtn);
+                }
+            } catch (e) {
+                console.error('Error restoring filters', e);
+            }
+        }
 
         // ── EXPORT EXCEL ──────────────────────────────────────────────────
         async function exportExcel() {

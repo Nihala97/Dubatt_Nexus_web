@@ -22,6 +22,16 @@ class ReportWebController extends Controller
     {
         return view('admin.reports.bbsu_dashboard');
     }
+
+    public function bbsuView($id)
+    {
+        return view('admin.reports.bbsu_view', ['item_id' => $id]);
+    }
+
+    public function bbsuPrint($id)
+    {
+        return view('admin.reports.bbsu_print', ['item_id' => $id]);
+    }
     public function smeltingDashboard()
     {
         return view('admin.reports.smelting_dashboard');

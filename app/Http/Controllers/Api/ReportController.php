@@ -1030,7 +1030,7 @@ class ReportController extends Controller
             ->get()
             ->groupBy('bbsu_batch_id');
 
-        $statusMap = [0 => 'Pending', 1 => 'In Progress', 2 => 'Completed', 3 => 'Cancelled'];
+        $statusMap = [0 => 'Draft', 1 => 'Submitted', 2 => 'Submitted', 3 => 'Completed', 4 => 'Cancelled'];
 
         $rows = collect($paginated->items())->map(function ($r) use ($outputMatsRaw, $statusMap) {
             return [
@@ -1982,7 +1982,7 @@ class ReportController extends Controller
                     ?? optional($r->rawMaterial)->secondary_name
                     ?? optional($r->rawMaterial)->name
                     ?? '—',
-                'ref_batch_no' => optional($r->refBatch)->batch_no ?? '—',
+                'ref_batch_no' => $r->ref_batch_no ?: optional($r->refBatch)->batch_no ?: '—',
                 'qty' => round($r->qty, 3),
             ])->values(),
             'chemicals' => $chems->map(fn($c) => [
@@ -2005,7 +2005,7 @@ class ReportController extends Controller
                         ?? $c->name
                         ?? '—';
                 })(),
-                'ref_batch_no' => optional($c->refBatch)->batch_no ?? '—',
+                'ref_batch_no' => $c->ref_batch_no ?: optional($c->refBatch)->batch_no ?: '—',
                 'qty' => round($c->qty, 3),
             ])->values(),
             'remarks' => $b->remarks ?? '—',

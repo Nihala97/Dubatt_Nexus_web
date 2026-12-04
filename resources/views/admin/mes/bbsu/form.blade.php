@@ -1178,7 +1178,7 @@
     <!-- ═══════════════════════════════════════
     SECTION: BBSU Recovery (frontend-only, no DB)
      ════════════════════════════════════════ -->
-    <div class="form-card">
+    <div class="form-card" id="bbsuRecoveryCard">
         <div class="form-section-head">
             <svg viewBox="0 0 24 24">
                 <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
@@ -2017,6 +2017,17 @@
                 calcRecovery();
             }
 
+            function toggleRecoveryCard() {
+                const card = document.getElementById('bbsuRecoveryCard');
+                const catEl = document.getElementById('category');
+                if (!card || !catEl) return;
+                const val = (catEl.value || '').trim().toUpperCase();
+                card.style.display = (val === 'MANUAL CUTTING' || val === 'MANUAL_CUTTING') ? 'none' : '';
+            }
+
+            document.getElementById('category')?.addEventListener('change', toggleRecoveryCard);
+            toggleRecoveryCard();
+
             // ─── BBSU Recovery (frontend-only, no DB) ─────────────────────────
             // Row mapping (matches OUTPUT_KEYS order):
             //  Row1 metallic     = Lead Grids
@@ -2296,6 +2307,7 @@
                     document.getElementById('doc_no').value = data.batch_no ?? '';
                     document.getElementById('date').value = data.doc_date?.slice(0, 10) ?? '';
                     document.getElementById('category').value = data.category ?? '';
+                    toggleRecoveryCard();
                     document.getElementById('start_time').value = formatForDatetimeLocal(data.start_time);
                     document.getElementById('end_time').value = formatForDatetimeLocal(data.end_time);
 

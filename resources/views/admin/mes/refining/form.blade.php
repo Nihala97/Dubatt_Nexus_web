@@ -2402,6 +2402,10 @@
         // ════════════════════════════════════════════════════════════════
         // RAW MATERIALS TABLE
         // ════════════════════════════════════════════════════════════════
+        function escHtml(str) {
+            return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
         function addRawRow(data = {}) {
             rawRowCount++;
             const i = rawRowCount;
@@ -2422,15 +2426,8 @@
                             <input type="hidden" id="rm_id_${i}" onchange="onRawMaterialChange(${i})">
                         </div>
                         </td>
-                        <td style="position:relative;min-width:150px">
-                        <div class="sdd" id="sdd_rm_batch_${i}">
-                            <div class="sdd-trigger" onclick="toggleSdd('rm_batch_'+${i})">
-                            <span class="sdd-trigger-text placeholder" id="sdd_rm_batch_${i}_label" data-placeholder="Select batch…">Select batch…</span>
-                            <svg class="sdd-clear" onclick="clearSdd('rm_batch_'+${i},event)" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                            <svg class="sdd-trigger-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                            </div>
-                            <input type="hidden" id="rm_batch_${i}">
-                        </div>
+                        <td style="min-width:150px">
+                        <input type="text" class="ri" id="rm_batch_no_${i}" maxlength="100" placeholder="Batch no (optional)" value="${escHtml(data.ref_batch_no ?? data.ref_batch?.batch_no ?? '')}">
                         </td>
                         <td>
                         <input type="number" class="ri" id="rm_qty_${i}"
@@ -2447,7 +2444,6 @@
             animateIn(tr);
             tbody.appendChild(tr);
             initMaterialSdd(`rm_id_${i}`, data.raw_material_id ?? null);
-            initBatchSdd(`rm_batch_${i}`, data.ref_batch_id ?? null);
         }
 
         function onRawMaterialChange(i) { clearSmtOnRow('raw', i); }
@@ -2493,15 +2489,8 @@
                             <input type="hidden" id="ch_id_${i}" onchange="onChemMaterialChange(${i})">
                         </div>
                         </td>
-                        <td style="position:relative;min-width:150px">
-                        <div class="sdd" id="sdd_ch_batch_${i}">
-                            <div class="sdd-trigger" onclick="toggleSdd('ch_batch_'+${i})">
-                            <span class="sdd-trigger-text placeholder" id="sdd_ch_batch_${i}_label" data-placeholder="Select batch…">Select batch…</span>
-                            <svg class="sdd-clear" onclick="clearSdd('ch_batch_'+${i},event)" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                            <svg class="sdd-trigger-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                            </div>
-                            <input type="hidden" id="ch_batch_${i}">
-                        </div>
+                        <td style="min-width:150px">
+                        <input type="text" class="ri" id="ch_batch_no_${i}" maxlength="100" placeholder="Batch no (optional)" value="${escHtml(data.ref_batch_no ?? data.ref_batch?.batch_no ?? '')}">
                         </td>
                         <td>
                         <input type="number" class="ri" id="ch_qty_${i}"
@@ -2518,7 +2507,6 @@
             animateIn(tr);
             tbody.appendChild(tr);
             initMaterialSdd(`ch_id_${i}`, data.chemical_id ?? null);
-            initBatchSdd(`ch_batch_${i}`, data.ref_batch_id ?? null);
         }
 
         function onChemMaterialChange(i) { clearSmtOnRow('chem', i); }
@@ -3121,7 +3109,7 @@
                     smelting_batch_id: (document.getElementById(`rm_smt_id_${i}`)?.value || '').split(',')[0] || null,
                     smelting_batch_no: (document.getElementById(`rm_smt_no_${i}`)?.value || '').split(',')[0] || null,
                     smelting_selections: smtSels,
-                    ref_batch_id: document.getElementById(`rm_batch_${i}`)?.value || null,
+                    ref_batch_no: (document.getElementById(`rm_batch_no_${i}`)?.value || '').trim() || null,
                 });
             });
 
@@ -3137,7 +3125,7 @@
                     smelting_batch_id: (document.getElementById(`ch_smt_id_${i}`)?.value || '').split(',')[0] || null,
                     smelting_batch_no: (document.getElementById(`ch_smt_no_${i}`)?.value || '').split(',')[0] || null,
                     smelting_selections: smtSels,
-                    ref_batch_id: document.getElementById(`ch_batch_${i}`)?.value || null,
+                    ref_batch_no: (document.getElementById(`ch_batch_no_${i}`)?.value || '').trim() || null,
                 });
             });
 

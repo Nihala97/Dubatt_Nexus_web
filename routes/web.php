@@ -89,6 +89,12 @@ Route::prefix('admin/reports')->name('admin.reports.')->group(function () {
     Route::get('bbsu', [\App\Http\Controllers\Web\ReportWebController::class, 'bbsu'])
         ->name('bbsu');
 
+    Route::get('bbsu/{id}', [\App\Http\Controllers\Web\ReportWebController::class, 'bbsuView'])
+        ->name('bbsu.view');
+
+    Route::get('bbsu/{id}/print', [\App\Http\Controllers\Web\ReportWebController::class, 'bbsuPrint'])
+        ->name('bbsu.print');
+
     Route::get('smelting-dashboard', [\App\Http\Controllers\Web\ReportWebController::class, 'smeltingDashboard'])
         ->name('smeltingDashboard');
 

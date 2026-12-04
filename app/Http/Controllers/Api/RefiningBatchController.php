@@ -43,8 +43,15 @@ class RefiningBatchController extends Controller
             $query->whereDate('date', '>=', $request->date_from);
         if ($request->filled('date_to'))
             $query->whereDate('date', '<=', $request->date_to);
-        if ($request->filled('search'))
-            $query->where('batch_no', 'like', '%' . $request->search . '%');
+        if ($request->filled('search')) {
+            $s = $request->search;
+            $query->where(function ($q) use ($s) {
+                $q->where('batch_no', 'like', '%' . $s . '%')
+                  ->orWhere('pot_no', 'like', '%' . $s . '%');
+            });
+        }
+        if ($request->filled('pot_no'))
+            $query->where('pot_no', 'like', '%' . $request->pot_no . '%');
 
         $batches = $query->orderByDesc('created_at')->paginate($request->get('per_page', 20));
 
@@ -795,6 +802,7 @@ class RefiningBatchController extends Controller
                     'refining_batch_id' => $batch->id,
                     'raw_material_id' => $row['raw_material_id'],
                     'ref_batch_id' => $row['ref_batch_id'] ?? null,
+                    'ref_batch_no' => isset($row['ref_batch_no']) && $row['ref_batch_no'] !== '' ? mb_substr((string) $row['ref_batch_no'], 0, 100) : null,
                     'qty' => $row['qty'] ?? 0,
                     'smelting_batch_id' => $row['smelting_batch_id'] ?? null,
                     'smelting_batch_no' => $row['smelting_batch_no'] ?? null,
@@ -817,6 +825,7 @@ class RefiningBatchController extends Controller
                     'refining_batch_id' => $batch->id,
                     'chemical_id' => $row['chemical_id'],
                     'ref_batch_id' => $row['ref_batch_id'] ?? null,
+                    'ref_batch_no' => isset($row['ref_batch_no']) && $row['ref_batch_no'] !== '' ? mb_substr((string) $row['ref_batch_no'], 0, 100) : null,
                     'qty' => $row['qty'] ?? 0,
                     'smelting_batch_id' => $row['smelting_batch_id'] ?? null,
                     'smelting_batch_no' => $row['smelting_batch_no'] ?? null,
