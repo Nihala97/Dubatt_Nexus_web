@@ -1023,6 +1023,14 @@ class BbsuBatchController extends Controller
                 ->where('is_active', 1)
                 ->get()
                 ->groupBy('acid_test_id');
+            // Description lookup by stock_code (independent of model relations / pallet ulab_type)
+            $condDesc = \App\Models\AcidStockCondition::pluck('description', 'stock_code')
+                ->mapWithKeys(fn($v, $k) => [(string) $k => $v])->all();
+
+            $matDesc = Material::whereNotNull('stock_code')
+                ->get(['stock_code', 'secondary_name', 'material_name'])
+                ->mapWithKeys(fn($m) => [(string) $m->stock_code => ($m->secondary_name ?: $m->material_name)])
+                ->all();
 
             foreach ($batch->inputDetails as $detail) {
                 $lotNo = (string) $detail->lot_no;
@@ -1050,11 +1058,13 @@ class BbsuBatchController extends Controller
                     if (is_array($breakdown) && count($breakdown) > 0) {
                         foreach ($breakdown as $uCode => $qVal) {
                             $assigned = (float) $qVal;
-                            if ($assigned <= 0) continue;
-                            $info = $lookup[(string) $uCode] ?? [
-                                'description' => (string) $uCode,
-                                'acid_pct' => 0.0,
-                            ];
+                            if ($assigned <= 0)
+                                continue;
+                            $k = (string) $uCode;
+                            $info = $lookup[$k] ?? ['description' => null, 'acid_pct' => 0.0];
+                            $info['description'] = $info['description'] && $info['description'] !== $k
+                                ? $info['description']
+                                : ($condDesc[$k] ?? $matDesc[$k] ?? $k);
                             $items[] = [
                                 'lot_no' => $lotNo,
                                 'material_name' => $info['description'],
@@ -1098,12 +1108,18 @@ class BbsuBatchController extends Controller
             $totalOutputQty += $qty;
             $totalYieldPct += $yield;
 
-            if ($key === 'pp_chips') $yieldPp = $yield;
-            if ($key === 'abs_chips') $yieldAbs = $yield;
-            if ($key === 'separator') $yieldSep = $yield;
-            if ($key === 'metallic') $qtyGrids = $qty;
-            if ($key === 'paste') $qtyPaste = $qty;
-            if ($key === 'fines') $qtyFines = $qty;
+            if ($key === 'pp_chips')
+                $yieldPp = $yield;
+            if ($key === 'abs_chips')
+                $yieldAbs = $yield;
+            if ($key === 'separator')
+                $yieldSep = $yield;
+            if ($key === 'metallic')
+                $qtyGrids = $qty;
+            if ($key === 'paste')
+                $qtyPaste = $qty;
+            if ($key === 'fines')
+                $qtyFines = $qty;
 
             $outputRows[] = [
                 'material_code' => $code,
@@ -1153,7 +1169,7 @@ class BbsuBatchController extends Controller
             'end_time' => $batch->end_time ? $batch->end_time->format('Y-m-d H:i:s') : null,
             'category' => $batch->category,
             'status' => $status,
-            'status_label' => match($status) {
+            'status_label' => match ($status) {
                 0 => 'Draft',
                 1, 2 => 'Submitted',
                 3 => 'Completed',

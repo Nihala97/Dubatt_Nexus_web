@@ -164,16 +164,7 @@ class SmeltingBatchController extends Controller
             DB::beginTransaction();
             $userId = auth()->id();
 
-            $rotaryNo = (int) $request->rotary_no;
-            $chargeNo = null;
-
-            if (in_array($rotaryNo, [1, 2], true)) {
-                // Lock smelting_batches rows to prevent concurrent duplicate charge numbers
-                SmeltingBatch::lockForUpdate()->count();
-                $chargeNo = (string) $this->calculateNextChargeNo($rotaryNo);
-            } else {
-                $chargeNo = (string) ($request->charge_no ?? '');
-            }
+            $chargeNo = $request->filled('charge_no') ? trim((string) $request->charge_no) : null;
 
             $batch = SmeltingBatch::create([
                 'batch_no' => $request->batch_no,
@@ -256,13 +247,14 @@ class SmeltingBatchController extends Controller
             DB::beginTransaction();
             $userId = auth()->id();
 
-            $newRotary = $request->filled('rotary_no') ? (int) $request->rotary_no : (int) $batch->rotary_no;
-            $updatedChargeNo = $batch->charge_no;
+            $request->validate([
+                'charge_no' => 'nullable|string|max:50',
+            ]);
 
-            if ($newRotary !== (int) $batch->rotary_no && in_array($newRotary, [1, 2], true)) {
-                SmeltingBatch::lockForUpdate()->count();
-                $updatedChargeNo = (string) $this->calculateNextChargeNo($newRotary);
-            }
+            $newRotary = $request->filled('rotary_no') ? (int) $request->rotary_no : (int) $batch->rotary_no;
+            $updatedChargeNo = $request->has('charge_no')
+                ? ($request->filled('charge_no') ? trim((string) $request->charge_no) : null)
+                : $batch->charge_no;
 
             $batch->update([
                 'rotary_no' => $newRotary,
