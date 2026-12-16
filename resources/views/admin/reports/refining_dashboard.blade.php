@@ -2161,10 +2161,65 @@
                     </div>
                     ${row.remarks && row.remarks !== '—'
                     ? `<div style="margin-top:12px;padding:10px 14px;background:var(--gxl);border-radius:8px;border:1px solid var(--bdr);font-size:12.5px;color:var(--txtm)"><strong style="color:var(--g)">Remarks:</strong> ${esc(row.remarks)}</div>`
-                    : ''}`;
+                    : ''}
+                    ${renderDocInfoHtml(row)}`;
 
             document.getElementById('drillModal').classList.add('open');
             document.body.style.overflow = 'hidden';
+            loadDocTimeline('refining', row.id);
+        }
+
+        function fmtDocDateTime(str) {
+            if (!str) return '—';
+            const dt = new Date(str);
+            if (isNaN(dt.getTime())) return esc(str);
+            return dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' ' +
+                dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+        }
+
+        function renderDocInfoHtml(r) {
+            const cName = r.created_by?.name || r.created_by?.username || '—';
+            const uName = r.updated_by?.name || r.updated_by?.username || '—';
+            const stLbl = r.status_label || (Number(r.status) >= 1 ? 'Submitted' : 'Draft');
+            return `
+                <div style="margin-top:16px;border:1px solid var(--bdr);border-radius:10px;overflow:hidden;">
+                    <div style="padding:10px 14px;background:var(--gl);border-bottom:1px solid var(--bdr);font-size:11px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;color:var(--g);">Document Info</div>
+                    <div style="padding:12px 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;">
+                        <div><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:var(--txtmu)">Created By</div><div style="font-size:12.5px;font-weight:600;">${esc(cName)}</div></div>
+                        <div><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:var(--txtmu)">Created At</div><div style="font-size:12.5px;font-weight:600;">${fmtDocDateTime(r.created_at)}</div></div>
+                        <div><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:var(--txtmu)">Updated By</div><div style="font-size:12.5px;font-weight:600;">${esc(uName)}</div></div>
+                        <div><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:var(--txtmu)">Updated At</div><div style="font-size:12.5px;font-weight:600;">${fmtDocDateTime(r.updated_at)}</div></div>
+                        <div><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:var(--txtmu)">Status</div><div style="font-size:12.5px;font-weight:600;">${esc(stLbl)}</div></div>
+                    </div>
+                </div>
+                <div style="margin-top:14px;border:1px solid var(--bdr);border-radius:10px;overflow:hidden;">
+                    <div style="padding:10px 14px;background:var(--gl);border-bottom:1px solid var(--bdr);font-size:11px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;color:var(--g);">Document Timeline</div>
+                    <div id="docTimelineBody" style="padding:12px 14px;font-size:12.5px;color:var(--txtmu)">Loading history…</div>
+                </div>`;
+        }
+
+        async function loadDocTimeline(mod, id) {
+            const el = document.getElementById('docTimelineBody');
+            if (!el || !id) return;
+            try {
+                const res = await apiFetch(`/reports/${mod}/${id}/workflow`);
+                if (!res?.ok) { el.textContent = 'No history recorded.'; return; }
+                const json = await res.json();
+                const list = json.data || [];
+                if (!list.length) { el.textContent = 'No history recorded.'; return; }
+                el.innerHTML = `<div style="position:relative;padding-left:22px;border-left:2px solid #e5e7eb;margin-left:8px;">
+                    ${list.map(item => `
+                        <div style="position:relative;margin-bottom:14px;">
+                            <div style="position:absolute;left:-29px;top:2px;width:10px;height:10px;border-radius:50%;background:var(--g);border:2px solid #fff;"></div>
+                            <div style="font-size:12.5px;font-weight:700;color:var(--txt)">${esc(item.action || item.event || 'Event')}</div>
+                            <div style="font-size:11.5px;color:var(--txtmu);margin:2px 0;">${fmtDocDateTime(item.created_at)} by <strong>${esc(item.user?.name || item.user_name || 'System')}</strong></div>
+                            ${item.remarks ? `<div style="font-size:12px;color:var(--txt);background:#f9fafb;padding:5px 8px;border-radius:6px;border:1px solid #e5e7eb;margin-top:4px;">${esc(item.remarks)}</div>` : ''}
+                        </div>
+                    `).join('')}
+                </div>`;
+            } catch (e) {
+                el.textContent = 'No history recorded.';
+            }
         }
 
         function closeDrill(e) {
@@ -2190,6 +2245,13 @@
                 ['O₂ Flow (NM³)', r.oxygen_flow_nm3], ['O₂ Cons (KG)', r.oxygen_consumption],
                 ['Process Time (min)', r.total_process_time],
                 ['Remarks', r.remarks], ['Status', r.status >= 1 ? 'Submitted' : 'Draft'],
+                ['', ''],
+                ['Document Info', ''],
+                ['Created By', r.created_by?.name || r.created_by?.username || '—'],
+                ['Created At', r.created_at || '—'],
+                ['Updated By', r.updated_by?.name || r.updated_by?.username || '—'],
+                ['Updated At', r.updated_at || '—'],
+                ['Status Label', r.status_label || (r.status >= 1 ? 'Submitted' : 'Draft')],
             ];
             const ws1 = XLSX.utils.aoa_to_sheet(sumData);
             ws1['!cols'] = [{ wch: 26 }, { wch: 20 }];
@@ -2315,6 +2377,23 @@
                 <tbody>${procRows}</tbody></table>
 
                 ${r.remarks && r.remarks !== '—' ? `<h2>Remarks</h2><div>${esc(r.remarks)}</div>` : ''}
+                <table style="width:100%;border-collapse:collapse;margin-top:18px;">
+                    <tr>
+                        <td style="width:33%;height:65px;vertical-align:top;padding:8px;border:0.5px solid #000;font-size:10px;font-weight:700;">
+                            PREPARED BY:<br>
+                            <span style="font-weight:400;display:block;margin-top:10px;">${esc(r.created_by?.name || r.created_by?.username || '—')}<br><small style="color:#666">${fmtDocDateTime(r.created_at)}</small></span>
+                        </td>
+                        <td style="width:34%;height:65px;vertical-align:top;padding:8px;border:0.5px solid #000;font-size:10px;font-weight:700;">
+                            CHECKED BY:<br>
+                            <span style="font-weight:400;display:block;margin-top:10px;">${esc(r.updated_by?.name || r.updated_by?.username || '—')}<br><small style="color:#666">${fmtDocDateTime(r.updated_at)}</small></span>
+                        </td>
+                        <td style="width:33%;height:65px;vertical-align:top;padding:8px;border:0.5px solid #000;font-size:10px;font-weight:700;">
+                            APPROVED BY:<br>
+                            <span style="font-weight:400;display:block;margin-top:10px;">PLANT MANAGER / HOD</span>
+                        </td>
+                    </tr>
+                </table>
+                <div style="font-size:9px;color:#555;text-align:right;margin-top:6px;">Print Date: ${new Date().toLocaleString()} | Dubatt Nexus ERP MES</div>
             </body></html>`;
 
             const w = window.open('', '_blank', 'width=900,height=1000');

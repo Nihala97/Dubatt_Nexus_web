@@ -423,17 +423,6 @@
             <div class="modal-body" id="drillBody"></div>
         </div>
     </div>
-
-    {{-- Batch Detail Modal --}}
-    <div class="modal-overlay" id="detailModal">
-        <div class="modal-box">
-            <div class="modal-head">
-                <strong id="detailTitle">Batch Detail</strong>
-                <button type="button" class="btn btn-outline" onclick="closeModal('detailModal')">Close</button>
-            </div>
-            <div class="modal-body" id="detailBody"></div>
-        </div>
-    </div>
 @endsection
 
 @push('scripts')
@@ -573,12 +562,12 @@
                 const canSort = isBatch && ['date', 'batch_no'].includes(c.key);
                 const arrow = canSort && sortBy === c.key ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '';
                 return `<th class="${isNum ? 'num' : ''} ${canSort ? 'sortable' : ''}" ${canSort ? `onclick="sortByCol('${c.key}')"` : ''}>${esc(c.label)}${arrow}</th>`;
-            }).join('') + (isBatch ? '<th style="text-align:center;">Detail</th>' : '') + '</tr>';
+            }).join('') + '</tr>';
             document.getElementById('analysisHead').innerHTML = headHtml;
 
             const bodyEl = document.getElementById('analysisBody');
             if (!rows.length) {
-                bodyEl.innerHTML = `<tr><td colspan="${cols.length + (isBatch ? 1 : 0)}" style="text-align:center;padding:24px;color:var(--text-muted);">No records found.</td></tr>`;
+                bodyEl.innerHTML = `<tr><td colspan="${cols.length}" style="text-align:center;padding:24px;color:var(--text-muted);">No records found.</td></tr>`;
                 document.getElementById('analysisFoot').innerHTML = '';
                 return;
             }
@@ -594,8 +583,7 @@
                     if (c.type === 'int') return `<td class="num">${Number(val || 0).toLocaleString()}</td>`;
                     return `<td>${esc(val)}</td>`;
                 }).join('');
-                const detailTd = isBatch ? `<td style="text-align:center;"><button type="button" class="btn-view" onclick="openBatchDetail(${r.id})">View</button></td>` : '';
-                return `<tr class="${isGroupedDrill ? 'clickable' : ''}" ${isGroupedDrill ? `onclick="openDrillDown(${idx})"` : ''}>${tds}${detailTd}</tr>`;
+                return `<tr class="${isGroupedDrill ? 'clickable' : ''}" ${isGroupedDrill ? `onclick="openDrillDown(${idx})"` : ''}>${tds}</tr>`;
             }).join('');
 
             const footTds = cols.map((c, i) => {
@@ -606,7 +594,7 @@
                 if (c.type === 'pct') return `<td class="num">${fmt(val, 2)}%</td>`;
                 if (c.type === 'int') return `<td class="num">${Number(val || 0).toLocaleString()}</td>`;
                 return `<td>${esc(val)}</td>`;
-            }).join('') + (isBatch ? '<td></td>' : '');
+            }).join('');
             document.getElementById('analysisFoot').innerHTML = `<tr>${footTds}</tr>`;
         }
 
@@ -648,7 +636,7 @@
 
             document.getElementById('drillBody').innerHTML = `
                 <table class="sa-table">
-                    <thead><tr><th>Date</th><th>Batch No</th><th>Charge No</th><th>Rotary</th><th class="num">Output (KG)</th><th class="num">Yield %</th><th style="text-align:center;">Detail</th></tr></thead>
+                    <thead><tr><th>Date</th><th>Batch No</th><th>Charge No</th><th>Rotary</th><th class="num">Output (KG)</th><th class="num">Yield %</th></tr></thead>
                     <tbody>
                         ${matched.map(b => `
                             <tr>
@@ -658,67 +646,6 @@
                                 <td>${esc(b.rotary_no)}</td>
                                 <td class="num">${fmt(b.output_qty, 2)}</td>
                                 <td class="num">${fmt(b.yield_pct, 2)}%</td>
-                                <td style="text-align:center;"><button type="button" class="btn-view" onclick="openBatchDetail(${b.id})">View</button></td>
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
-            `;
-        }
-
-        async function openBatchDetail(batchId) {
-            document.getElementById('detailTitle').textContent = 'Batch Detail';
-            document.getElementById('detailBody').innerHTML = '<p style="color:var(--text-muted);">Loading batch…</p>';
-            document.getElementById('detailModal').classList.add('open');
-
-            const res = await apiFetch(`/smelting-batches/${batchId}`);
-            if (!res?.ok) {
-                document.getElementById('detailBody').innerHTML = '<p style="color:#dc2626;">Failed to load batch detail.</p>';
-                return;
-            }
-            const json = await res.json();
-            const b = json.data || {};
-            document.getElementById('detailTitle').textContent = `Batch Detail — ${b.batch_no || ''}`;
-
-            const lpgLtr = (parseFloat(b.lpg_consumption) || 0) * 4.2;
-            const o2Kg = (parseFloat(b.o2_consumption) || 0) * 1.429;
-            const rawMats = b.raw_materials || [];
-            const fluxes = b.flux_chemicals || [];
-
-            document.getElementById('detailBody').innerHTML = `
-                <div class="kv-grid">
-                    <div class="kv-item"><div class="k">Batch No</div><div class="v">${esc(b.batch_no)}</div></div>
-                    <div class="kv-item"><div class="k">Charge No</div><div class="v">${esc(b.charge_no)}</div></div>
-                    <div class="kv-item"><div class="k">Date</div><div class="v">${esc((b.date || '').slice(0, 10))}</div></div>
-                    <div class="kv-item"><div class="k">Rotary</div><div class="v">R${esc(b.rotary_no)}</div></div>
-                    <div class="kv-item"><div class="k">Output Qty</div><div class="v">${fmt(b.output_qty, 2)} KG</div></div>
-                    <div class="kv-item"><div class="k">LPG Consumption</div><div class="v">${fmt(lpgLtr, 2)} LTR</div></div>
-                    <div class="kv-item"><div class="k">O₂ Consumption</div><div class="v">${fmt(o2Kg, 2)} KG</div></div>
-                    <div class="kv-item"><div class="k">Status</div><div class="v">${Number(b.status) >= 1 ? 'Submitted' : 'Draft'}</div></div>
-                </div>
-                <h4 style="margin:12px 0 6px;font-size:12px;text-transform:uppercase;color:var(--green);">Raw Materials</h4>
-                <table class="sa-table">
-                    <thead><tr><th>Material</th><th>Lot</th><th class="num">Qty (KG)</th><th class="num">Yield %</th><th class="num">Expected (KG)</th></tr></thead>
-                    <tbody>
-                        ${rawMats.map(rm => `
-                            <tr>
-                                <td>${esc(rm.material?.material_name || rm.material?.secondary_name || '—')}</td>
-                                <td>${esc(rm.lot_no || rm.bbsu_batch_no || '—')}</td>
-                                <td class="num">${fmt(rm.raw_material_qty, 2)}</td>
-                                <td class="num">${fmt(rm.raw_material_yield_pct, 2)}%</td>
-                                <td class="num">${fmt(rm.expected_output_qty, 2)}</td>
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
-                <h4 style="margin:14px 0 6px;font-size:12px;text-transform:uppercase;color:var(--green);">Flux Chemicals</h4>
-                <table class="sa-table">
-                    <thead><tr><th>Chemical</th><th class="num">Qty (KG)</th></tr></thead>
-                    <tbody>
-                        ${fluxes.map(fc => `
-                            <tr>
-                                <td>${esc(fc.material?.material_name || fc.material?.secondary_name || '—')}</td>
-                                <td class="num">${fmt(fc.qty, 2)}</td>
                             </tr>
                         `).join('')}
                     </tbody>

@@ -1310,6 +1310,8 @@ class ReportController extends Controller
             'processDetails',
             'temperatureRecords',
             'outputBlocks',
+            'createdBy:id,name,username',
+            'updatedBy:id,name,username',
         ])
             ->where('is_active', 1)
             ->when($request->filled('date_from'), fn($q) => $q->whereDate('date', '>=', $request->date_from))
@@ -1542,6 +1544,25 @@ class ReportController extends Controller
                     ?? ($f->name ?? ($f->material_name ?? '—')),             // own name/material_name
                 'qty' => $f->qty,
             ])->values(),
+            'created_by' => $b->createdBy ? [
+                'id' => $b->createdBy->id,
+                'name' => $b->createdBy->name,
+                'username' => $b->createdBy->username,
+            ] : null,
+            'updated_by' => $b->updatedBy ? [
+                'id' => $b->updatedBy->id,
+                'name' => $b->updatedBy->name,
+                'username' => $b->updatedBy->username,
+            ] : null,
+            'created_at' => $b->created_at?->format('Y-m-d H:i:s'),
+            'updated_at' => $b->updated_at?->format('Y-m-d H:i:s'),
+            'status_label' => match ((int) $b->status) {
+                0 => 'Draft',
+                1, 2 => 'Submitted',
+                3 => 'Completed',
+                4 => 'Cancelled',
+                default => 'Draft',
+            },
         ];
     }
     public function refiningDashboard(Request $request): \Illuminate\Http\JsonResponse
@@ -1833,6 +1854,8 @@ class ReportController extends Controller
             'processDetails',
             'finishedGoodsSummary.material',
             'drossSummary.material',
+            'createdBy:id,name,username',
+            'updatedBy:id,name,username',
         ])
             ->where('is_active', 1)
             ->when($request->filled('date_from'), fn($q) => $q->whereDate('date', '>=', $request->date_from))
@@ -2010,6 +2033,25 @@ class ReportController extends Controller
             ])->values(),
             'remarks' => $b->remarks ?? '—',
             'status' => $b->status,
+            'created_by' => $b->createdBy ? [
+                'id' => $b->createdBy->id,
+                'name' => $b->createdBy->name,
+                'username' => $b->createdBy->username,
+            ] : null,
+            'updated_by' => $b->updatedBy ? [
+                'id' => $b->updatedBy->id,
+                'name' => $b->updatedBy->name,
+                'username' => $b->updatedBy->username,
+            ] : null,
+            'created_at' => $b->created_at?->format('Y-m-d H:i:s'),
+            'updated_at' => $b->updated_at?->format('Y-m-d H:i:s'),
+            'status_label' => match ((int) $b->status) {
+                0 => 'Draft',
+                1, 2 => 'Submitted',
+                3 => 'Completed',
+                4 => 'Cancelled',
+                default => 'Draft',
+            },
         ];
     }
     public function userActivityReport(Request $request)
@@ -3060,6 +3102,35 @@ class ReportController extends Controller
                 'paginated' => $isPaginatedMode,
             ],
         ]);
+    }
+
+    public function smeltingWorkflow($id): \Illuminate\Http\JsonResponse
+    {
+        $timeline = \App\Services\WorkflowService::getTimeline('smelting', (int) $id);
+        return response()->json(['status' => 'ok', 'data' => $timeline]);
+    }
+
+    public function refiningWorkflow($id): \Illuminate\Http\JsonResponse
+    {
+        $timeline = \App\Services\WorkflowService::getTimeline('refining', (int) $id);
+        return response()->json(['status' => 'ok', 'data' => $timeline]);
+    }
+
+    public function smeltingPrintMeta($id): \Illuminate\Http\JsonResponse
+    {
+        $c = \App\Models\Company::first();
+        return response()->json([
+            'status' => 'ok',
+            'data' => $c ? $c->only([
+                'company_name', 'legal_name', 'plot_number', 'zone',
+                'city', 'country', 'contact_phone', 'contact_email', 'document_prefix'
+            ]) : null,
+        ]);
+    }
+
+    public function refiningPrintMeta($id): \Illuminate\Http\JsonResponse
+    {
+        return $this->smeltingPrintMeta($id);
     }
 
 }
