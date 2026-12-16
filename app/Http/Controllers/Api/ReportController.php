@@ -2496,4 +2496,570 @@ class ReportController extends Controller
         return $out;
     }
 
+    // ═══════════════════════════════════════════════════════════════════════
+    // SMELTING ANALYSIS REPORT
+    // ═══════════════════════════════════════════════════════════════════════
+    public function smeltingAnalysisFilters(): \Illuminate\Http\JsonResponse
+    {
+        $materials = DB::table('smelting_raw_materials as srm')
+            ->join('materials as m', 'm.id', '=', 'srm.raw_material_id')
+            ->select('m.id', DB::raw('COALESCE(m.material_name, m.secondary_name, CONCAT("Material #", m.id)) as name'))
+            ->distinct()
+            ->orderBy('name')
+            ->get();
+
+        $fluxes = DB::table('smelting_flux_chemicals as sfc')
+            ->join('materials as m', 'm.id', '=', 'sfc.chemical_id')
+            ->select('m.id', DB::raw('COALESCE(m.material_name, m.secondary_name, CONCAT("Flux #", m.id)) as name'))
+            ->distinct()
+            ->orderBy('name')
+            ->get();
+
+        $rotaries = \App\Models\SmeltingBatch::where('is_active', true)
+            ->whereNotNull('rotary_no')
+            ->distinct()
+            ->orderBy('rotary_no')
+            ->pluck('rotary_no');
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => [
+                'materials' => $materials,
+                'fluxes' => $fluxes,
+                'rotaries' => $rotaries,
+            ],
+        ]);
+    }
+
+    public function smeltingAnalysis(Request $request): \Illuminate\Http\JsonResponse
+    {
+        $groupBy = $request->get('group_by', 'batch');
+        $allowedGroups = ['batch', 'date', 'month', 'rotary', 'material', 'flux', 'material_date', 'flux_date'];
+        if (!in_array($groupBy, $allowedGroups, true)) {
+            $groupBy = 'batch';
+        }
+
+        $materialIds = array_values(array_filter(array_map('intval', (array) $request->input('material_ids', []))));
+        $fluxIds = array_values(array_filter(array_map('intval', (array) $request->input('flux_ids', []))));
+
+        $query = \App\Models\SmeltingBatch::with(['rawMaterials.material', 'fluxChemicals.chemical'])
+            ->where('is_active', true);
+
+        if ($request->filled('date_from')) {
+            $query->whereDate('date', '>=', $request->date_from);
+        }
+        if ($request->filled('date_to')) {
+            $query->whereDate('date', '<=', $request->date_to);
+        }
+        if ($request->filled('rotary_no')) {
+            $query->where('rotary_no', (int) $request->rotary_no);
+        }
+        if ($request->filled('batch_no')) {
+            $query->where('batch_no', 'like', '%' . $request->batch_no . '%');
+        }
+        if ($request->filled('charge_no')) {
+            $query->where('charge_no', 'like', '%' . $request->charge_no . '%');
+        }
+        if ($request->filled('status') && $request->status !== '') {
+            if ((int) $request->status === 0) {
+                $query->where('status', 0);
+            } else {
+                $query->where('status', '>=', 1);
+            }
+        }
+        if ($request->filled('lot_no')) {
+            $lotNo = $request->lot_no;
+            $query->whereHas('rawMaterials', fn($q) => $q->where('lot_no', 'like', '%' . $lotNo . '%'));
+        }
+        if (!empty($materialIds)) {
+            $query->whereHas('rawMaterials', fn($q) => $q->whereIn('raw_material_id', $materialIds));
+        }
+        if (!empty($fluxIds)) {
+            $query->whereHas('fluxChemicals', fn($q) => $q->whereIn('chemical_id', $fluxIds));
+        }
+
+        $sortBy = $request->get('sort_by', 'date');
+        $sortDir = strtolower($request->get('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+        if ($groupBy === 'batch' && in_array($sortBy, ['date', 'batch_no'], true)) {
+            $query->orderBy($sortBy, $sortDir);
+        } else {
+            $query->orderByDesc('date')->orderByDesc('id');
+        }
+
+        $batches = $query->get();
+
+        // Collect flux columns in priority order
+        $priorityFluxes = ['SODA ASH', 'MILL SCALE', 'ANTHRACITE COAL', 'COKE'];
+        $fluxNameMap = [];
+        foreach ($batches as $b) {
+            foreach ($b->fluxChemicals as $fc) {
+                if (!empty($fluxIds) && !in_array((int) $fc->chemical_id, $fluxIds, true)) {
+                    continue;
+                }
+                $fname = trim((string) (optional($fc->chemical)->material_name ?? optional($fc->chemical)->secondary_name ?? ('Flux #' . $fc->chemical_id)));
+                if ($fname !== '') {
+                    $fluxNameMap[strtoupper($fname)] = $fname;
+                }
+            }
+        }
+        $fluxColumns = [];
+        foreach ($priorityFluxes as $pf) {
+            if (isset($fluxNameMap[$pf])) {
+                $fluxColumns[] = $fluxNameMap[$pf];
+                unset($fluxNameMap[$pf]);
+            }
+        }
+        $remainingFluxes = array_values($fluxNameMap);
+        sort($remainingFluxes, SORT_NATURAL | SORT_FLAG_CASE);
+        $fluxColumns = array_merge($fluxColumns, $remainingFluxes);
+
+        // Cards summary
+        $totalRawAll = 0.0;
+        $totalExpAll = 0.0;
+        foreach ($batches as $b) {
+            foreach ($b->rawMaterials as $rm) {
+                if (!empty($materialIds) && !in_array((int) $rm->raw_material_id, $materialIds, true)) {
+                    continue;
+                }
+                $totalRawAll += (float) $rm->raw_material_qty;
+                $totalExpAll += (float) $rm->expected_output_qty;
+            }
+        }
+        $cards = [
+            'total_raw' => round($totalRawAll, 3),
+            'total_expected' => round($totalExpAll, 3),
+            'weighted_yield' => $totalRawAll > 0 ? round(($totalExpAll / $totalRawAll) * 100, 2) : 0.0,
+            'batches' => $batches->count(),
+        ];
+
+        $columns = [];
+        $rows = [];
+        $totals = [];
+
+        if ($groupBy === 'batch') {
+            $columns = [
+                ['key' => 'date', 'label' => 'Date', 'type' => 'text'],
+                ['key' => 'batch_no', 'label' => 'Batch No', 'type' => 'text'],
+                ['key' => 'charge_no', 'label' => 'Charge No', 'type' => 'text'],
+                ['key' => 'rotary_no', 'label' => 'Rotary', 'type' => 'text'],
+                ['key' => 'start_time', 'label' => 'Start', 'type' => 'text'],
+                ['key' => 'end_time', 'label' => 'End', 'type' => 'text'],
+                ['key' => 'output_qty', 'label' => 'Output (KG)', 'type' => 'num'],
+                ['key' => 'expected_qty', 'label' => 'Expected (KG)', 'type' => 'num'],
+                ['key' => 'yield_pct', 'label' => 'Yield %', 'type' => 'pct'],
+                ['key' => 'raw_input', 'label' => 'Raw Input (KG)', 'type' => 'num'],
+            ];
+            foreach ($fluxColumns as $fcName) {
+                $columns[] = ['key' => 'flux_' . md5($fcName), 'label' => $fcName . ' (KG)', 'type' => 'num'];
+            }
+            $columns[] = ['key' => 'lpg_m3', 'label' => 'LPG (m³)', 'type' => 'num'];
+            $columns[] = ['key' => 'o2_m3', 'label' => 'O₂ (m³)', 'type' => 'num'];
+            $columns[] = ['key' => 'remarks', 'label' => 'Remarks', 'type' => 'text'];
+            $columns[] = ['key' => 'status', 'label' => 'Status', 'type' => 'status'];
+
+            $totOut = 0.0; $totExp = 0.0; $totRaw = 0.0; $totLpg = 0.0; $totO2 = 0.0;
+            $totFluxes = array_fill_keys($fluxColumns, 0.0);
+
+            foreach ($batches as $b) {
+                $rawInput = 0.0;
+                $expectedQty = 0.0;
+                foreach ($b->rawMaterials as $rm) {
+                    $rawInput += (float) $rm->raw_material_qty;
+                    $expectedQty += (float) $rm->expected_output_qty;
+                }
+                $fluxMap = array_fill_keys($fluxColumns, 0.0);
+                foreach ($b->fluxChemicals as $fc) {
+                    $fname = trim((string) (optional($fc->chemical)->material_name ?? optional($fc->chemical)->secondary_name ?? ('Flux #' . $fc->chemical_id)));
+                    if (array_key_exists($fname, $fluxMap)) {
+                        $fluxMap[$fname] += (float) $fc->qty;
+                    }
+                }
+                $outQty = (float) ($b->output_qty ?? 0);
+                $lpg = (float) ($b->lpg_consumption ?? 0);
+                $o2 = (float) ($b->o2_consumption ?? 0);
+                $yieldPct = $rawInput > 0 ? round(($expectedQty / $rawInput) * 100, 2) : 0.0;
+
+                $row = [
+                    'id' => $b->id,
+                    'date' => $b->date ? \Carbon\Carbon::parse($b->date)->format('d/m/Y') : '—',
+                    'batch_no' => $b->batch_no ?? '—',
+                    'charge_no' => $b->charge_no ?? '—',
+                    'rotary_no' => $b->rotary_no ? 'R' . $b->rotary_no : '—',
+                    'start_time' => $b->start_time ? \Carbon\Carbon::parse($b->start_time)->format('H:i') : '—',
+                    'end_time' => $b->end_time ? \Carbon\Carbon::parse($b->end_time)->format('H:i') : '—',
+                    'output_qty' => round($outQty, 3),
+                    'expected_qty' => round($expectedQty, 3),
+                    'yield_pct' => $yieldPct,
+                    'raw_input' => round($rawInput, 3),
+                    'fluxes' => $fluxMap,
+                    'lpg_m3' => round($lpg, 3),
+                    'o2_m3' => round($o2, 3),
+                    'remarks' => $b->remarks ?? '—',
+                    'status' => (int) $b->status,
+                ];
+                foreach ($fluxColumns as $fcName) {
+                    $row['flux_' . md5($fcName)] = round($fluxMap[$fcName], 3);
+                    $totFluxes[$fcName] += $fluxMap[$fcName];
+                }
+                $rows[] = $row;
+
+                $totOut += $outQty;
+                $totExp += $expectedQty;
+                $totRaw += $rawInput;
+                $totLpg += $lpg;
+                $totO2 += $o2;
+            }
+
+            $totals = [
+                'date' => 'TOTAL',
+                'output_qty' => round($totOut, 3),
+                'expected_qty' => round($totExp, 3),
+                'yield_pct' => $totRaw > 0 ? round(($totExp / $totRaw) * 100, 2) : 0.0,
+                'raw_input' => round($totRaw, 3),
+                'lpg_m3' => round($totLpg, 3),
+                'o2_m3' => round($totO2, 3),
+            ];
+            foreach ($fluxColumns as $fcName) {
+                $totals['flux_' . md5($fcName)] = round($totFluxes[$fcName], 3);
+            }
+        } elseif (in_array($groupBy, ['date', 'month', 'rotary'], true)) {
+            $firstColLabel = $groupBy === 'date' ? 'Date' : ($groupBy === 'month' ? 'Month' : 'Rotary');
+            $columns = [
+                ['key' => 'group_label', 'label' => $firstColLabel, 'type' => 'text'],
+                ['key' => 'batches', 'label' => 'Batches', 'type' => 'int'],
+                ['key' => 'output_qty', 'label' => 'Output (KG)', 'type' => 'num'],
+                ['key' => 'expected_qty', 'label' => 'Expected (KG)', 'type' => 'num'],
+                ['key' => 'raw_input', 'label' => 'Raw Input (KG)', 'type' => 'num'],
+                ['key' => 'yield_pct', 'label' => 'Yield %', 'type' => 'pct'],
+            ];
+            foreach ($fluxColumns as $fcName) {
+                $columns[] = ['key' => 'flux_' . md5($fcName), 'label' => $fcName . ' (KG)', 'type' => 'num'];
+            }
+            $columns[] = ['key' => 'lpg_m3', 'label' => 'LPG (m³)', 'type' => 'num'];
+            $columns[] = ['key' => 'o2_m3', 'label' => 'O₂ (m³)', 'type' => 'num'];
+            if ($groupBy === 'rotary') {
+                $columns[] = ['key' => 'avg_hrs_per_mt', 'label' => 'Avg Hrs / MT', 'type' => 'num'];
+            }
+
+            $groups = [];
+            foreach ($batches as $b) {
+                $dt = $b->date ? \Carbon\Carbon::parse($b->date) : null;
+                if ($groupBy === 'date') {
+                    $key = $dt ? $dt->format('Y-m-d') : 'unknown';
+                    $label = $dt ? $dt->format('d/m/Y') : '—';
+                } elseif ($groupBy === 'month') {
+                    $key = $dt ? $dt->format('Y-m') : 'unknown';
+                    $label = $dt ? $dt->format('M Y') : '—';
+                } else {
+                    $key = (string) ($b->rotary_no ?? 'unknown');
+                    $label = $b->rotary_no ? 'Rotary ' . $b->rotary_no : '—';
+                }
+
+                if (!isset($groups[$key])) {
+                    $groups[$key] = [
+                        'group_label' => $label,
+                        'batch_ids' => [],
+                        'output_qty' => 0.0,
+                        'expected_qty' => 0.0,
+                        'raw_input' => 0.0,
+                        'fluxes' => array_fill_keys($fluxColumns, 0.0),
+                        'lpg_m3' => 0.0,
+                        'o2_m3' => 0.0,
+                        'total_hrs' => 0.0,
+                    ];
+                }
+                $groups[$key]['batch_ids'][] = $b->id;
+                $groups[$key]['output_qty'] += (float) ($b->output_qty ?? 0);
+                foreach ($b->rawMaterials as $rm) {
+                    $groups[$key]['raw_input'] += (float) $rm->raw_material_qty;
+                    $groups[$key]['expected_qty'] += (float) $rm->expected_output_qty;
+                }
+                foreach ($b->fluxChemicals as $fc) {
+                    $fname = trim((string) (optional($fc->chemical)->material_name ?? optional($fc->chemical)->secondary_name ?? ('Flux #' . $fc->chemical_id)));
+                    if (array_key_exists($fname, $groups[$key]['fluxes'])) {
+                        $groups[$key]['fluxes'][$fname] += (float) $fc->qty;
+                    }
+                }
+                $groups[$key]['lpg_m3'] += (float) ($b->lpg_consumption ?? 0);
+                $groups[$key]['o2_m3'] += (float) ($b->o2_consumption ?? 0);
+                if ($b->start_time && $b->end_time) {
+                    $st = \Carbon\Carbon::parse($b->start_time);
+                    $et = \Carbon\Carbon::parse($b->end_time);
+                    if ($et->lessThan($st)) {
+                        $et->addDay();
+                    }
+                    $groups[$key]['total_hrs'] += $st->diffInMinutes($et) / 60;
+                }
+            }
+
+            $totBatches = 0; $totOut = 0.0; $totExp = 0.0; $totRaw = 0.0; $totLpg = 0.0; $totO2 = 0.0; $totHrs = 0.0;
+            $totFluxes = array_fill_keys($fluxColumns, 0.0);
+
+            foreach ($groups as $g) {
+                $bCount = count($g['batch_ids']);
+                $row = [
+                    'group_label' => $g['group_label'],
+                    'batch_ids' => $g['batch_ids'],
+                    'batches' => $bCount,
+                    'output_qty' => round($g['output_qty'], 3),
+                    'expected_qty' => round($g['expected_qty'], 3),
+                    'raw_input' => round($g['raw_input'], 3),
+                    'yield_pct' => $g['raw_input'] > 0 ? round(($g['expected_qty'] / $g['raw_input']) * 100, 2) : 0.0,
+                    'lpg_m3' => round($g['lpg_m3'], 3),
+                    'o2_m3' => round($g['o2_m3'], 3),
+                ];
+                foreach ($fluxColumns as $fcName) {
+                    $row['flux_' . md5($fcName)] = round($g['fluxes'][$fcName], 3);
+                    $totFluxes[$fcName] += $g['fluxes'][$fcName];
+                }
+                if ($groupBy === 'rotary') {
+                    $mt = $g['output_qty'] / 1000;
+                    $row['avg_hrs_per_mt'] = $mt > 0 ? round($g['total_hrs'] / $mt, 2) : 0.0;
+                }
+                $rows[] = $row;
+
+                $totBatches += $bCount;
+                $totOut += $g['output_qty'];
+                $totExp += $g['expected_qty'];
+                $totRaw += $g['raw_input'];
+                $totLpg += $g['lpg_m3'];
+                $totO2 += $g['o2_m3'];
+                $totHrs += $g['total_hrs'];
+            }
+
+            $totals = [
+                'group_label' => 'TOTAL',
+                'batches' => $totBatches,
+                'output_qty' => round($totOut, 3),
+                'expected_qty' => round($totExp, 3),
+                'raw_input' => round($totRaw, 3),
+                'yield_pct' => $totRaw > 0 ? round(($totExp / $totRaw) * 100, 2) : 0.0,
+                'lpg_m3' => round($totLpg, 3),
+                'o2_m3' => round($totO2, 3),
+            ];
+            foreach ($fluxColumns as $fcName) {
+                $totals['flux_' . md5($fcName)] = round($totFluxes[$fcName], 3);
+            }
+            if ($groupBy === 'rotary') {
+                $mtAll = $totOut / 1000;
+                $totals['avg_hrs_per_mt'] = $mtAll > 0 ? round($totHrs / $mtAll, 2) : 0.0;
+            }
+        } elseif ($groupBy === 'material') {
+            $columns = [
+                ['key' => 'material', 'label' => 'Raw Material', 'type' => 'text'],
+                ['key' => 'batches', 'label' => 'Batches', 'type' => 'int'],
+                ['key' => 'total_qty', 'label' => 'Total Qty (KG)', 'type' => 'num'],
+                ['key' => 'weighted_yield_pct', 'label' => 'Weighted Yield %', 'type' => 'pct'],
+                ['key' => 'expected', 'label' => 'Expected (KG)', 'type' => 'num'],
+            ];
+            $groups = [];
+            foreach ($batches as $b) {
+                foreach ($b->rawMaterials as $rm) {
+                    if (!empty($materialIds) && !in_array((int) $rm->raw_material_id, $materialIds, true)) {
+                        continue;
+                    }
+                    $mName = optional($rm->material)->material_name ?? optional($rm->material)->secondary_name ?? ('Material #' . $rm->raw_material_id);
+                    $mKey = (string) $rm->raw_material_id;
+                    if (!isset($groups[$mKey])) {
+                        $groups[$mKey] = [
+                            'material' => $mName,
+                            'batch_ids' => [],
+                            'total_qty' => 0.0,
+                            'qty_x_yield' => 0.0,
+                            'expected' => 0.0,
+                        ];
+                    }
+                    $groups[$mKey]['batch_ids'][$b->id] = $b->id;
+                    $q = (float) $rm->raw_material_qty;
+                    $y = (float) $rm->raw_material_yield_pct;
+                    $groups[$mKey]['total_qty'] += $q;
+                    $groups[$mKey]['qty_x_yield'] += ($q * $y);
+                    $groups[$mKey]['expected'] += (float) $rm->expected_output_qty;
+                }
+            }
+            $totQty = 0.0; $totQtyYield = 0.0; $totExp = 0.0;
+            foreach ($groups as $g) {
+                $bIds = array_values($g['batch_ids']);
+                $rows[] = [
+                    'material' => $g['material'],
+                    'batch_ids' => $bIds,
+                    'batches' => count($bIds),
+                    'total_qty' => round($g['total_qty'], 3),
+                    'weighted_yield_pct' => $g['total_qty'] > 0 ? round($g['qty_x_yield'] / $g['total_qty'], 2) : 0.0,
+                    'expected' => round($g['expected'], 3),
+                ];
+                $totQty += $g['total_qty'];
+                $totQtyYield += $g['qty_x_yield'];
+                $totExp += $g['expected'];
+            }
+            $totals = [
+                'material' => 'TOTAL',
+                'batches' => $batches->count(),
+                'total_qty' => round($totQty, 3),
+                'weighted_yield_pct' => $totQty > 0 ? round($totQtyYield / $totQty, 2) : 0.0,
+                'expected' => round($totExp, 3),
+            ];
+        } elseif ($groupBy === 'flux') {
+            $columns = [
+                ['key' => 'flux', 'label' => 'Flux / Chemical', 'type' => 'text'],
+                ['key' => 'batches', 'label' => 'Batches', 'type' => 'int'],
+                ['key' => 'total_qty', 'label' => 'Total Qty (KG)', 'type' => 'num'],
+                ['key' => 'avg_per_batch', 'label' => 'Avg / Batch (KG)', 'type' => 'num'],
+                ['key' => 'kg_per_mt', 'label' => 'KG / MT Output', 'type' => 'num'],
+            ];
+            $groups = [];
+            foreach ($batches as $b) {
+                $bOut = (float) ($b->output_qty ?? 0);
+                foreach ($b->fluxChemicals as $fc) {
+                    if (!empty($fluxIds) && !in_array((int) $fc->chemical_id, $fluxIds, true)) {
+                        continue;
+                    }
+                    $fName = optional($fc->chemical)->material_name ?? optional($fc->chemical)->secondary_name ?? ('Flux #' . $fc->chemical_id);
+                    $fKey = (string) $fc->chemical_id;
+                    if (!isset($groups[$fKey])) {
+                        $groups[$fKey] = [
+                            'flux' => $fName,
+                            'batch_ids' => [],
+                            'total_qty' => 0.0,
+                            'batch_outputs' => [],
+                        ];
+                    }
+                    $groups[$fKey]['batch_ids'][$b->id] = $b->id;
+                    $groups[$fKey]['batch_outputs'][$b->id] = $bOut;
+                    $groups[$fKey]['total_qty'] += (float) $fc->qty;
+                }
+            }
+            $totQty = 0.0; $totOutAll = 0.0;
+            foreach ($batches as $b) {
+                $totOutAll += (float) ($b->output_qty ?? 0);
+            }
+            foreach ($groups as $g) {
+                $bIds = array_values($g['batch_ids']);
+                $bCount = count($bIds);
+                $sumOut = array_sum($g['batch_outputs']);
+                $mt = $sumOut / 1000;
+                $rows[] = [
+                    'flux' => $g['flux'],
+                    'batch_ids' => $bIds,
+                    'batches' => $bCount,
+                    'total_qty' => round($g['total_qty'], 3),
+                    'avg_per_batch' => $bCount > 0 ? round($g['total_qty'] / $bCount, 3) : 0.0,
+                    'kg_per_mt' => $mt > 0 ? round($g['total_qty'] / $mt, 2) : 0.0,
+                ];
+                $totQty += $g['total_qty'];
+            }
+            $mtAll = $totOutAll / 1000;
+            $totals = [
+                'flux' => 'TOTAL',
+                'batches' => $batches->count(),
+                'total_qty' => round($totQty, 3),
+                'avg_per_batch' => $batches->count() > 0 ? round($totQty / $batches->count(), 3) : 0.0,
+                'kg_per_mt' => $mtAll > 0 ? round($totQty / $mtAll, 2) : 0.0,
+            ];
+        } elseif ($groupBy === 'material_date') {
+            $columns = [
+                ['key' => 'date', 'label' => 'Date', 'type' => 'text'],
+                ['key' => 'material', 'label' => 'Raw Material', 'type' => 'text'],
+                ['key' => 'lot_no', 'label' => 'Lot No', 'type' => 'text'],
+                ['key' => 'qty', 'label' => 'Qty (KG)', 'type' => 'num'],
+                ['key' => 'yield_pct', 'label' => 'Yield %', 'type' => 'pct'],
+                ['key' => 'expected', 'label' => 'Expected (KG)', 'type' => 'num'],
+            ];
+            $totQty = 0.0; $totQtyYield = 0.0; $totExp = 0.0;
+            foreach ($batches as $b) {
+                $dStr = $b->date ? \Carbon\Carbon::parse($b->date)->format('d/m/Y') : '—';
+                foreach ($b->rawMaterials as $rm) {
+                    if (!empty($materialIds) && !in_array((int) $rm->raw_material_id, $materialIds, true)) {
+                        continue;
+                    }
+                    $mName = optional($rm->material)->material_name ?? optional($rm->material)->secondary_name ?? ('Material #' . $rm->raw_material_id);
+                    $q = (float) $rm->raw_material_qty;
+                    $y = (float) $rm->raw_material_yield_pct;
+                    $e = (float) $rm->expected_output_qty;
+                    $rows[] = [
+                        'id' => $b->id,
+                        'batch_ids' => [$b->id],
+                        'date' => $dStr,
+                        'material' => $mName,
+                        'lot_no' => $rm->lot_no ?: ($rm->bbsu_batch_no ?: '—'),
+                        'qty' => round($q, 3),
+                        'yield_pct' => round($y, 2),
+                        'expected' => round($e, 3),
+                    ];
+                    $totQty += $q;
+                    $totQtyYield += ($q * $y);
+                    $totExp += $e;
+                }
+            }
+            $totals = [
+                'date' => 'TOTAL',
+                'qty' => round($totQty, 3),
+                'yield_pct' => $totQty > 0 ? round($totQtyYield / $totQty, 2) : 0.0,
+                'expected' => round($totExp, 3),
+            ];
+        } elseif ($groupBy === 'flux_date') {
+            $columns = [
+                ['key' => 'date', 'label' => 'Date', 'type' => 'text'],
+                ['key' => 'flux', 'label' => 'Flux / Chemical', 'type' => 'text'],
+                ['key' => 'qty', 'label' => 'Qty (KG)', 'type' => 'num'],
+                ['key' => 'kg_per_mt', 'label' => 'KG / MT Output', 'type' => 'num'],
+            ];
+            $totQty = 0.0; $totOutAll = 0.0;
+            foreach ($batches as $b) {
+                $dStr = $b->date ? \Carbon\Carbon::parse($b->date)->format('d/m/Y') : '—';
+                $bOut = (float) ($b->output_qty ?? 0);
+                $totOutAll += $bOut;
+                $mt = $bOut / 1000;
+                foreach ($b->fluxChemicals as $fc) {
+                    if (!empty($fluxIds) && !in_array((int) $fc->chemical_id, $fluxIds, true)) {
+                        continue;
+                    }
+                    $fName = optional($fc->chemical)->material_name ?? optional($fc->chemical)->secondary_name ?? ('Flux #' . $fc->chemical_id);
+                    $q = (float) $fc->qty;
+                    $rows[] = [
+                        'id' => $b->id,
+                        'batch_ids' => [$b->id],
+                        'date' => $dStr,
+                        'flux' => $fName,
+                        'qty' => round($q, 3),
+                        'kg_per_mt' => $mt > 0 ? round($q / $mt, 2) : 0.0,
+                    ];
+                    $totQty += $q;
+                }
+            }
+            $mtAll = $totOutAll / 1000;
+            $totals = [
+                'date' => 'TOTAL',
+                'qty' => round($totQty, 3),
+                'kg_per_mt' => $mtAll > 0 ? round($totQty / $mtAll, 2) : 0.0,
+            ];
+        }
+
+        // Pagination only in batch / material_date / flux_date modes (unless all=1)
+        $isPaginatedMode = in_array($groupBy, ['batch', 'material_date', 'flux_date'], true) && (int) $request->get('all', 0) !== 1;
+        $totalRows = count($rows);
+        $perPage = max(1, min((int) $request->get('per_page', 50), 500));
+        $page = max(1, (int) $request->get('page', 1));
+        $lastPage = $isPaginatedMode ? max(1, (int) ceil($totalRows / $perPage)) : 1;
+        if ($isPaginatedMode) {
+            $rows = array_slice($rows, ($page - 1) * $perPage, $perPage);
+        }
+
+        return response()->json([
+            'status' => 'ok',
+            'columns' => $columns,
+            'rows' => array_values($rows),
+            'totals' => $totals,
+            'flux_columns' => $fluxColumns,
+            'cards' => $cards,
+            'meta' => [
+                'total' => $totalRows,
+                'page' => $page,
+                'per_page' => $perPage,
+                'last_page' => $lastPage,
+                'paginated' => $isPaginatedMode,
+            ],
+        ]);
+    }
+
 }

@@ -1474,6 +1474,7 @@
                                 <tr>
                                     <th style="width:36px">#</th>
                                     <th>Raw Material</th>
+                                    <th>LOT</th>
                                     <th>QTY (KG)</th>
                                     <th>Yield %</th>
                                     <th>Expected</th>
@@ -1483,7 +1484,7 @@
                             <tbody id="rawBody"></tbody>
                             <tfoot>
                                 <tr>
-                                    <td colspan="2" style="text-align:right;padding-right:10px">TOTAL</td>
+                                    <td colspan="3" style="text-align:right;padding-right:10px">TOTAL</td>
                                     <td><input type="text" id="rawTotalQty" readonly class="ri ro"
                                             style="font-weight:700;color:var(--g)"></td>
                                     <td></td>
@@ -1528,7 +1529,7 @@
                             <tbody id="fluxBody"></tbody>
                             <tfoot>
                                 <tr>
-                                    <td colspan="2" style="text-align:right;padding-right:10px">TOTAL</td>
+                                    <td colspan="3" style="text-align:right;padding-right:10px">TOTAL</td>
                                     <td><input type="text" id="fluxTotalQty" readonly class="ri ro"
                                             style="font-weight:700;color:var(--g)"></td>
                                     <td></td>
@@ -2093,6 +2094,10 @@
                                 <input type="hidden" id="rm_id_${i}" onchange="onRawMaterialChange(${i})">
                               </div>
                             </td>
+                            <td style="min-width:120px">
+                              <input type="text" class="ri" id="rm_lot_no_${i}" maxlength="100" placeholder="Lot no (optional)"
+                                value="${String(data.lot_no ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}">
+                            </td>
                             <td>
                               <input type="number" class="ri" id="rm_qty_${i}"
                                 value="${data.raw_material_qty ?? ''}" step="0.001" placeholder="0.000"
@@ -2477,6 +2482,7 @@
                 raw_materials.push({
                     raw_material_id: id, bbsu_batch_id: bId ? bId.split(',')[0] : null,
                     bbsu_batch_no: bNo ? bNo.split(',')[0] : null, bbsu_selections: s,
+                    lot_no: (document.getElementById(`rm_lot_no_${i}`)?.value || '').trim() || null,
                     raw_material_qty: document.getElementById(`rm_qty_${i}`)?.value || 0,
                     raw_material_yield_pct: document.getElementById(`rm_yield_${i}`)?.value || 0,
                     expected_output_qty: document.getElementById(`rm_exp_${i}`)?.value || 0

@@ -648,6 +648,7 @@ class SmeltingBatchController extends Controller
                     'raw_material_id' => $row['raw_material_id'],
                     'bbsu_batch_id' => $row['bbsu_batch_id'] ?? null,
                     'bbsu_batch_no' => $row['bbsu_batch_no'] ?? null,
+                    'lot_no' => isset($row['lot_no']) && $row['lot_no'] !== '' ? mb_substr((string) $row['lot_no'], 0, 100) : null,
                     'raw_material_qty' => $qty,
                     'raw_material_yield_pct' => $yieldPct,
                     'expected_output_qty' => $yieldPct > 0 ? round($qty * $yieldPct / 100, 3) : 0,

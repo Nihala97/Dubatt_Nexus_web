@@ -1162,11 +1162,6 @@
                             <th class="num">Flux (KG)</th>
                             <th onclick="sortReport('lpg_consumption')" class="num">LPG (m³)</th>
                             <th onclick="sortReport('o2_consumption')" class="num">O₂ (m³)</th>
-                            <th class="num">ID Fan</th>
-                            <th class="num">Rotary Pwr</th>
-                            <th class="num">Proc (min)</th>
-                            <th class="num">Inside °C</th>
-                            <th class="num">PGC °C</th>
                             <th>Remarks</th>
                             <th>Status</th>
                             <th style="text-align:center">Detail</th>
@@ -1174,7 +1169,7 @@
                     </thead>
                     <tbody id="reportBody">
                         <tr class="state-row">
-                            <td colspan="21"><span class="spinner"></span>Loading…</td>
+                            <td colspan="16"><span class="spinner"></span>Loading…</td>
                         </tr>
                     </tbody>
                     <tfoot id="reportFoot" style="display:none">
@@ -1188,9 +1183,7 @@
                             <td class="num" id="ftFlux"></td>
                             <td class="num" id="ftLpg"></td>
                             <td class="num" id="ftO2"></td>
-                            <td class="num" id="ftIdFan"></td>
-                            <td class="num" id="ftRotPwr"></td>
-                            <td colspan="6"></td>
+                            <td colspan="3"></td>
                         </tr>
                     </tfoot>
                 </table>
@@ -1557,12 +1550,12 @@
 
         async function loadReport(page = 1) {
             reportPage = page;
-            document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="21"><span class="spinner"></span>Loading…</td></tr>`;
+            document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="16"><span class="spinner"></span>Loading…</td></tr>`;
             document.getElementById('reportFoot').style.display = 'none';
             document.getElementById('pagBar').style.display = 'none';
 
             const res = await apiFetch(`/reports/smelting/report?${buildReportParams(page)}`);
-            if (!res?.ok) { document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="21" style="color:var(--err)">Failed to load.</td></tr>`; return; }
+            if (!res?.ok) { document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="16" style="color:var(--err)">Failed to load.</td></tr>`; return; }
             const json = await res.json();
             reportAllRows = json.data ?? [];
             renderReportTable(reportAllRows, json.meta);
@@ -1573,7 +1566,7 @@
 
         function renderReportTable(rows, meta) {
             const tbody = document.getElementById('reportBody'), tfoot = document.getElementById('reportFoot');
-            if (!rows.length) { tbody.innerHTML = `<tr class="state-row"><td colspan="21">No records found.</td></tr>`; return; }
+            if (!rows.length) { tbody.innerHTML = `<tr class="state-row"><td colspan="16">No records found.</td></tr>`; return; }
 
             let fo = 0, fe = 0, fr = 0, ff = 0, flpg = 0, fo2 = 0, fif = 0, frp = 0;
             tbody.innerHTML = rows.map((r, idx) => {
@@ -1593,11 +1586,6 @@
                                                                         <td class="num">${fmt(r.total_flux_qty, 0)}</td>
                                                                         <td class="num">${fmt(r.lpg_consumption, 3)}</td>
                                                                         <td class="num">${fmt(r.o2_consumption, 3)}</td>
-                                                                        <td class="num">${fmt(r.id_fan_consumption, 3)}</td>
-                                                                        <td class="num">${fmt(r.rotary_power_consumption, 3)}</td>
-                                                                        <td class="num">${fmt(r.total_process_mins, 0)}</td>
-                                                                        <td class="num">${fmt(r.avg_inside_temp, 1)}</td>
-                                                                        <td class="num">${fmt(r.avg_pgc_temp, 1)}</td>
                                                                         <td style="max-width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.remarks)}</td>
                                                                         <td>${st}</td>
                                                                         <td style="text-align:center">
@@ -1606,8 +1594,8 @@
                                                                     </tr>`;
             }).join('');
 
-            ['ftOutput', 'ftExpected', 'ftRaw', 'ftFlux', 'ftLpg', 'ftO2', 'ftIdFan', 'ftRotPwr'].forEach((id, i) => {
-                document.getElementById(id).textContent = fmt([fo, fe, fr, ff, flpg, fo2, fif, frp][i], 0);
+            ['ftOutput', 'ftExpected', 'ftRaw', 'ftFlux', 'ftLpg', 'ftO2'].forEach((id, i) => {
+                document.getElementById(id).textContent = fmt([fo, fe, fr, ff, flpg, fo2][i], 0);
             });
             tfoot.style.display = '';
             document.getElementById('reportCaption').textContent = meta
@@ -1655,8 +1643,8 @@
                 ['Output Qty', fmt(r.output_qty, 0) + ' KG'],
                 ['Expected Output', fmt(r.expected_output_qty, 0) + ' KG'],
                 ['Avg Yield %', fmt(r.avg_yield_pct, 2) + '%'],
-                ['LPG Consumption', fmt(r.lpg_consumption, 3) + ' m³'],
-                ['O₂ Consumption', fmt(r.o2_consumption, 3) + ' m³'],
+                ['LPG Consumption', fmt((parseFloat(r.lpg_consumption) || 0) * 4.2, 2) + ' LTR'],
+                ['O₂ Consumption', fmt((parseFloat(r.o2_consumption) || 0) * 1.429, 2) + ' KG'],
                 ['ID Fan Cons.', fmt(r.id_fan_consumption, 3)],
                 ['Rotary Pwr Cons.', fmt(r.rotary_power_consumption, 3)],
                 ['Process Time', fmt(r.total_process_mins, 0) + ' min'],
@@ -1772,8 +1760,8 @@
                 ['Output Qty (KG)', r.output_qty],
                 ['Expected Output (KG)', r.expected_output_qty],
                 ['Avg Yield %', r.avg_yield_pct],
-                ['LPG Consumption (m³)', r.lpg_consumption],
-                ['O₂ Consumption (m³)', r.o2_consumption],
+                ['LPG Consumption (LTR)', +((parseFloat(r.lpg_consumption) || 0) * 4.2).toFixed(2)],
+                ['O₂ Consumption (KG)', +((parseFloat(r.o2_consumption) || 0) * 1.429).toFixed(2)],
                 ['ID Fan Consumption', r.id_fan_consumption],
                 ['Rotary Power Consumption', r.rotary_power_consumption],
                 ['Total Process Time (min)', r.total_process_mins],
@@ -1873,8 +1861,8 @@
                     <div class="tile"><div class="l">Output (KG)</div><div class="v">${fmt(r.output_qty, 0)}</div></div>
                     <div class="tile"><div class="l">Expected (KG)</div><div class="v">${fmt(r.expected_output_qty, 0)}</div></div>
                     <div class="tile"><div class="l">Avg Yield %</div><div class="v">${fmt(r.avg_yield_pct, 2)}%</div></div>
-                    <div class="tile"><div class="l">LPG (m³)</div><div class="v">${fmt(r.lpg_consumption, 3)}</div></div>
-                    <div class="tile"><div class="l">O₂ (m³)</div><div class="v">${fmt(r.o2_consumption, 3)}</div></div>
+                    <div class="tile"><div class="l">LPG (LTR)</div><div class="v">${fmt((parseFloat(r.lpg_consumption) || 0) * 4.2, 2)}</div></div>
+                    <div class="tile"><div class="l">O₂ (KG)</div><div class="v">${fmt((parseFloat(r.o2_consumption) || 0) * 1.429, 2)}</div></div>
                     <div class="tile"><div class="l">ID Fan Cons.</div><div class="v">${fmt(r.id_fan_consumption, 3)}</div></div>
                     <div class="tile"><div class="l">Rotary Pwr Cons.</div><div class="v">${fmt(r.rotary_power_consumption, 3)}</div></div>
                     <div class="tile"><div class="l">Process (min)</div><div class="v">${fmt(r.total_process_mins, 0)}</div></div>
@@ -1924,13 +1912,11 @@
             const wb = XLSX.utils.book_new();
             const headers = ['Date', 'Batch No', 'Charge No', 'Rotary', 'Start', 'End', 'Duration (Hrs)',
                 'Output (KG)', 'Expected (KG)', 'Yield %', 'Raw Input (KG)', 'Flux (KG)',
-                'LPG (m³)', 'O₂ (m³)', 'ID Fan', 'Rotary Pwr', 'Process (min)',
-                'Avg Inside °C', 'Avg PGC °C', 'Remarks', 'Status'];
+                'LPG (m³)', 'O₂ (m³)', 'Remarks', 'Status'];
             const wsData = [headers, ...all.map(r => [
                 r.date, r.batch_no, r.charge_no, 'R' + r.rotary_no, r.start_time, r.end_time, r.duration_hours,
                 r.output_qty, r.expected_output_qty, r.avg_yield_pct, r.total_raw_qty, r.total_flux_qty,
-                r.lpg_consumption, r.o2_consumption, r.id_fan_consumption, r.rotary_power_consumption,
-                r.total_process_mins, r.avg_inside_temp, r.avg_pgc_temp, r.remarks, r.status >= 1 ? 'Submitted' : 'Draft'
+                r.lpg_consumption, r.o2_consumption, r.remarks, r.status >= 1 ? 'Submitted' : 'Draft'
             ])];
             const ws = XLSX.utils.aoa_to_sheet(wsData); ws['!cols'] = headers.map(() => ({ wch: 14 }));
             XLSX.utils.book_append_sheet(wb, ws, 'Smelting Report');

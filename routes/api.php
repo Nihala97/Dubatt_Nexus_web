@@ -284,6 +284,12 @@ Route::middleware('auth:sanctum')->group(function () {
           Route::get('smelting/filters', [\App\Http\Controllers\Api\ReportController::class, 'smeltingReportFilters'])
                ->name('smelting.filters');
 
+          Route::get('smelting/analysis/filters', [\App\Http\Controllers\Api\ReportController::class, 'smeltingAnalysisFilters'])
+               ->name('smelting.analysis.filters');
+
+          Route::get('smelting/analysis', [\App\Http\Controllers\Api\ReportController::class, 'smeltingAnalysis'])
+               ->name('smelting.analysis');
+
           Route::get('refining/dashboard', [\App\Http\Controllers\Api\ReportController::class, 'refiningDashboard'])
                ->name('refining.dashboard');
 

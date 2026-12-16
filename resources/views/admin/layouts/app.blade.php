@@ -684,6 +684,18 @@
 
                 <span class="nav-label">Smelting Dashboard</span>
             </a>
+
+            <a href="{{ route('admin.reports.smeltingAnalysis') }}" data-label="Smelting Analysis"
+                data-permission="smelting_report"
+                class="nav-item {{ request()->routeIs('admin.reports.smeltingAnalysis') ? 'active' : '' }}">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="18" y1="20" x2="18" y2="10" />
+                    <line x1="12" y1="20" x2="12" y2="4" />
+                    <line x1="6" y1="20" x2="6" y2="14" />
+                </svg>
+                <span class="nav-label">Smelting Analysis</span>
+            </a>
             <a href="{{ route('admin.reports.refiningDashboard') }}" data-label="Refining Dashboard"
                 data-permission="refining_dashboard"
                 class="nav-item {{ request()->routeIs('admin.reports.refiningDashboard') ? 'active' : '' }}">

@@ -19,6 +19,7 @@ class SmeltingRawMaterial extends Model
         'raw_material_id',
         'bbsu_batch_id',
         'bbsu_batch_no',
+        'lot_no',
         'raw_material_qty',
         'raw_material_yield_pct',
         'expected_output_qty',
