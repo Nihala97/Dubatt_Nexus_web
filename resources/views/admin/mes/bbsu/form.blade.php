@@ -1089,6 +1089,17 @@
                     <div class="error-msg" id="err_category"></div>
                 </div>
 
+                <div class="field">
+                    <label for="period">Period</label>
+                    <div class="input-wrap">
+                        <svg class="ico" viewBox="0 0 24 24">
+                            <circle cx="12" cy="12" r="10" />
+                            <polyline points="12 6 12 12 16 14" />
+                        </svg>
+                        <input type="text" id="period" name="period" maxlength="100" placeholder="Enter period">
+                    </div>
+                </div>
+
             </div>
         </div>
     </div>
@@ -2130,6 +2141,7 @@
                     batch_no: document.getElementById('doc_no').value,
                     doc_date: document.getElementById('date').value,
                     category: document.getElementById('category').value,
+                    period: document.getElementById('period').value.trim() || null,
                     start_time: document.getElementById('start_time').value,
                     end_time: document.getElementById('end_time').value,
                     input_details,
@@ -2307,6 +2319,7 @@
                     document.getElementById('doc_no').value = data.batch_no ?? '';
                     document.getElementById('date').value = data.doc_date?.slice(0, 10) ?? '';
                     document.getElementById('category').value = data.category ?? '';
+                    document.getElementById('period').value = data.period ?? '';
                     toggleRecoveryCard();
                     document.getElementById('start_time').value = formatForDatetimeLocal(data.start_time);
                     document.getElementById('end_time').value = formatForDatetimeLocal(data.end_time);

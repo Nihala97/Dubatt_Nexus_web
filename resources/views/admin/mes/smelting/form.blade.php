@@ -1444,6 +1444,15 @@
                             <input type="text" id="charge_no" name="charge_no" maxlength="50" placeholder="Enter charge no">
                         </div>
                     </div>
+                    <div class="field">
+                        <label>Period</label>
+                        <div class="iw"><svg class="ico" viewBox="0 0 24 24">
+                                <circle cx="12" cy="12" r="10" />
+                                <polyline points="12 6 12 12 16 14" />
+                            </svg>
+                            <input type="text" id="period" name="period" maxlength="100" placeholder="Enter period">
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -2265,6 +2274,7 @@
             if (data.start_time) document.getElementById('start_time').value = data.start_time.slice(11, 16);
             if (data.end_time) document.getElementById('end_time').value = data.end_time.slice(11, 16);
             document.getElementById('charge_no').value = data.charge_no ?? '';
+            document.getElementById('period').value = data.period ?? '';
             document.getElementById('remarks').value = data.remarks ?? '';
 
             document.getElementById('lpg_consumption').value = data.lpg_consumption ?? '';
@@ -2522,6 +2532,7 @@
                 batch_no: document.getElementById('batch_no').value,
                 rotary_no: document.getElementById('rotary_no').value,
                 charge_no: document.getElementById('charge_no').value.trim() || null,
+                period: document.getElementById('period').value.trim() || null,
                 date: document.getElementById('date').value,
                 start_time: document.getElementById('start_time').value || null,
                 end_time: document.getElementById('end_time').value || null,

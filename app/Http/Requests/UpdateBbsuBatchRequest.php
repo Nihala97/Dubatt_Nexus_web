@@ -23,6 +23,7 @@ class UpdateBbsuBatchRequest extends FormRequest
             'end_time'               => 'required|date|after_or_equal:start_time',
             'doc_date'               => 'required|date',
             'category'               => 'required|string|max:100',
+            'period'                 => 'nullable|string|max:100',
 
             // ---- Input Details (dynamic rows) ----
             'input_details'                        => 'required|array|min:1',

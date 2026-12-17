@@ -980,6 +980,7 @@ class ReportController extends Controller
                 'bb.batch_no',
                 'bb.doc_date',
                 'bb.category',
+                'bb.period',
                 'bb.start_time',
                 'bb.end_time',
                 'bb.status',
@@ -989,7 +990,7 @@ class ReportController extends Controller
                 DB::raw('MAX(bp.final_power)             as final_power'),
                 DB::raw('MAX(bp.total_power_consumption) as total_power_hrs')
             )
-            ->groupBy('bb.id', 'bb.batch_no', 'bb.doc_date', 'bb.category', 'bb.start_time', 'bb.end_time', 'bb.status');
+            ->groupBy('bb.id', 'bb.batch_no', 'bb.doc_date', 'bb.category', 'bb.period', 'bb.start_time', 'bb.end_time', 'bb.status');
 
         if ($request->filled('date_from'))
             $query->whereDate('bb.doc_date', '>=', $request->date_from);
@@ -999,6 +1000,8 @@ class ReportController extends Controller
             $query->where('bb.category', $request->category);
         if ($request->filled('batch_no'))
             $query->where('bb.batch_no', 'like', '%' . $request->batch_no . '%');
+        if ($request->filled('period'))
+            $query->where('bb.period', 'like', '%' . $request->period . '%');
         if ($request->filled('status'))
             $query->where('bb.status', $request->status);
 
@@ -1088,6 +1091,7 @@ class ReportController extends Controller
                 'bb.id',
                 'bb.batch_no',
                 'bb.category',
+                'bb.period',
                 'bb.start_time',
                 'bb.end_time',
                 DB::raw('SUM(bi.quantity)                as total_input'),
@@ -1319,6 +1323,7 @@ class ReportController extends Controller
             ->when($request->filled('rotary_no'), fn($q) => $q->where('rotary_no', $request->rotary_no))
             ->when($request->filled('batch_no'), fn($q) => $q->where('batch_no', 'like', "%{$request->batch_no}%"))
             ->when($request->filled('charge_no'), fn($q) => $q->where('charge_no', 'like', "%{$request->charge_no}%"))
+            ->when($request->filled('period'), fn($q) => $q->where('period', 'like', "%{$request->period}%"))
             ->when($request->filled('status'), fn($q) => $q->where('status', $request->status))
             ->orderBy($sortBy, $sortDir);
 
@@ -1499,6 +1504,7 @@ class ReportController extends Controller
             'date_raw' => $b->date ? Carbon::parse($b->date)->toDateString() : '',
             'batch_no' => $b->batch_no,
             'charge_no' => $b->charge_no ?? '—',
+            'period' => $b->period ?? '—',
             'rotary_no' => $b->rotary_no,
             'start_time' => $b->start_time?->format('H:i') ?? '—',
             'end_time' => $b->end_time?->format('H:i') ?? '—',
@@ -2726,6 +2732,7 @@ class ReportController extends Controller
                     'date' => $b->date ? \Carbon\Carbon::parse($b->date)->format('d/m/Y') : '—',
                     'batch_no' => $b->batch_no ?? '—',
                     'charge_no' => $b->charge_no ?? '—',
+            'period' => $b->period ?? '—',
                     'rotary_no' => $b->rotary_no ? 'R' . $b->rotary_no : '—',
                     'start_time' => $b->start_time ? \Carbon\Carbon::parse($b->start_time)->format('H:i') : '—',
                     'end_time' => $b->end_time ? \Carbon\Carbon::parse($b->end_time)->format('H:i') : '—',
@@ -3131,6 +3138,730 @@ class ReportController extends Controller
     public function refiningPrintMeta($id): \Illuminate\Http\JsonResponse
     {
         return $this->smeltingPrintMeta($id);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // LOT FLOW REPORT (Receiving -> Acid Test -> BBSU)
+    // ═══════════════════════════════════════════════════════════════════════
+    public function lotFlowFilters(): \Illuminate\Http\JsonResponse
+    {
+        $suppliers = DB::table('suppliers')
+            ->select('id', 'supplier_name as name')
+            ->where('is_active', 1)
+            ->orderBy('supplier_name')
+            ->get();
+
+        $materials = DB::table('materials')
+            ->select('id', DB::raw('COALESCE(material_name, secondary_name, CONCAT("Material #", id)) as name'))
+            ->where('is_active', 1)
+            ->orderBy('name')
+            ->get();
+
+        $categories = DB::table('acid_stock_conditions')
+            ->select('stock_code', 'description')
+            ->orderBy('stock_code')
+            ->get();
+
+        $stages = [
+            'Manual Test',
+            'Receiving (Draft)',
+            'Awaiting Test',
+            'Testing In Progress',
+            'Ready (Unused)',
+            'Partially Used in BBSU',
+            'Fully Consumed',
+        ];
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => [
+                'suppliers' => $suppliers,
+                'materials' => $materials,
+                'categories' => $categories,
+                'stages' => $stages,
+            ],
+        ]);
+    }
+
+    public function lotFlow(Request $request): \Illuminate\Http\JsonResponse
+    {
+        $groupBy = $request->get('group_by', 'lot');
+        if (!in_array($groupBy, ['lot', 'bbsu_batch'], true)) {
+            $groupBy = 'lot';
+        }
+
+        if ($groupBy === 'bbsu_batch') {
+            $bQuery = DB::table('bbsu_batches as bb')
+                ->where('bb.is_active', 1)
+                ->where('bb.status', '!=', 4);
+
+            if ($request->filled('bbsu_batch_no')) {
+                $bQuery->where('bb.batch_no', 'like', '%' . $request->bbsu_batch_no . '%');
+            }
+            if ($request->filled('date_from')) {
+                $bQuery->whereDate('bb.doc_date', '>=', $request->date_from);
+            }
+            if ($request->filled('date_to')) {
+                $bQuery->whereDate('bb.doc_date', '<=', $request->date_to);
+            }
+
+            $batches = $bQuery->orderByDesc('bb.doc_date')->orderByDesc('bb.id')->get();
+            $batchIds = $batches->pluck('id')->all();
+
+            $inputsByBatch = [];
+            if (!empty($batchIds)) {
+                $ins = DB::table('bbsu_input_details')
+                    ->whereIn('bbsu_batch_id', $batchIds)
+                    ->where('is_active', 1)
+                    ->get();
+                foreach ($ins as $in) {
+                    $inputsByBatch[$in->bbsu_batch_id][] = [
+                        'lot_no' => (string) $in->lot_no,
+                        'qty' => round((float) $in->quantity, 3),
+                        'acid_pct' => round((float) $in->acid_percentage, 2),
+                    ];
+                }
+            }
+
+            $lotFilter = $request->filled('lot_no') ? trim((string) $request->lot_no) : '';
+            $rows = [];
+            $totInput = 0.0;
+            foreach ($batches as $b) {
+                $lots = $inputsByBatch[$b->id] ?? [];
+                if ($lotFilter !== '') {
+                    $hasLot = false;
+                    foreach ($lots as $l) {
+                        if (stripos($l['lot_no'], $lotFilter) !== false) {
+                            $hasLot = true;
+                            break;
+                        }
+                    }
+                    if (!$hasLot) {
+                        continue;
+                    }
+                }
+                $sumQty = array_sum(array_column($lots, 'qty'));
+                $totInput += $sumQty;
+                $sNum = (int) $b->status;
+                $sLbl = match ($sNum) {
+                    0 => 'Draft',
+                    1, 2 => 'Submitted',
+                    3 => 'Completed',
+                    4 => 'Cancelled',
+                    default => 'Draft',
+                };
+                $rows[] = [
+                    'id' => $b->id,
+                    'batch_no' => $b->batch_no,
+                    'doc_date' => $b->doc_date ? \Carbon\Carbon::parse($b->doc_date)->format('d/m/Y') : '—',
+                    'category' => $b->category ?? '—',
+                    'status' => $sNum,
+                    'status_label' => $sLbl,
+                    'lots_count' => count($lots),
+                    'total_input' => round($sumQty, 3),
+                    'lots' => $lots,
+                ];
+            }
+
+            $totalRows = count($rows);
+            $perPage = max(1, min((int) $request->get('per_page', 50), 500));
+            $page = max(1, (int) $request->get('page', 1));
+            $all = (int) $request->get('all', 0) === 1;
+            $lastPage = $all ? 1 : max(1, (int) ceil($totalRows / $perPage));
+            $pagedRows = $all ? $rows : array_slice($rows, ($page - 1) * $perPage, $perPage);
+
+            return response()->json([
+                'status' => 'ok',
+                'group_by' => 'bbsu_batch',
+                'rows' => array_values($pagedRows),
+                'totals' => [
+                    'batches' => $totalRows,
+                    'total_input' => round($totInput, 3),
+                ],
+                'cards' => [
+                    'total_lots' => $totalRows,
+                    'received_qty' => 0,
+                    'net_usable' => 0,
+                    'used_qty' => round($totInput, 3),
+                    'balance_qty' => 0,
+                    'fully_consumed_lots' => 0,
+                    'over_used_lots' => 0,
+                ],
+                'meta' => [
+                    'total' => $totalRows,
+                    'page' => $page,
+                    'per_page' => $perPage,
+                    'last_page' => $lastPage,
+                ],
+            ]);
+        }
+
+        // ── group_by = lot ──
+        // 1. Receivings aggregated per lot_no
+        $recRows = DB::table('receivings as r')
+            ->leftJoin('suppliers as s', 's.id', '=', 'r.supplier_id')
+            ->where('r.is_active', 1)
+            ->whereNotNull('r.lot_no')
+            ->where('r.lot_no', '!=', '')
+            ->select(
+                DB::raw('CAST(r.lot_no AS CHAR) as lot_key'),
+                DB::raw('SUM(COALESCE(r.received_qty, 0)) as received_qty'),
+                DB::raw('MAX(COALESCE(r.receipt_date, r.created_at)) as arrival_date'),
+                DB::raw('MIN(r.status) as min_status'),
+                DB::raw('MAX(r.supplier_id) as supplier_id'),
+                DB::raw('MAX(r.material_id) as material_id'),
+                DB::raw('MAX(s.supplier_name) as supplier_name')
+            )
+            ->groupBy(DB::raw('CAST(r.lot_no AS CHAR)'))
+            ->get()
+            ->keyBy('lot_key');
+
+        // 2. Acid test headers (is_active = 1)
+        $acidHeaders = DB::table('acid_test_header as ah')
+            ->leftJoin('suppliers as s', 's.id', '=', 'ah.supplier_id')
+            ->where('ah.is_active', 1)
+            ->whereNotNull('ah.lot_number')
+            ->where('ah.lot_number', '!=', '')
+            ->select(
+                'ah.id',
+                DB::raw('CAST(ah.lot_number AS CHAR) as lot_key'),
+                'ah.status',
+                'ah.test_date',
+                'ah.supplier_id',
+                's.supplier_name'
+            )
+            ->orderByDesc('ah.id')
+            ->get()
+            ->groupBy('lot_key');
+
+        // 3. Net usable & weighted acid % per acid_test_header (is_active = 1 only)
+        $netStats = DB::table('acid_test_percentage_details')
+            ->where('is_active', 1)
+            ->select(
+                'acid_test_id',
+                DB::raw('SUM(net_weight) as net_usable'),
+                DB::raw('SUM(net_weight * COALESCE(avg_acid_pct, 0)) / NULLIF(SUM(net_weight), 0) as avg_acid_pct')
+            )
+            ->groupBy('acid_test_id')
+            ->get()
+            ->keyBy('acid_test_id');
+
+        // 4. BBSU usage per lot_no (active details + active non-cancelled batches)
+        $bbsuRows = DB::table('bbsu_input_details as bid')
+            ->join('bbsu_batches as bb', 'bb.id', '=', 'bid.bbsu_batch_id')
+            ->where('bid.is_active', 1)
+            ->where('bb.is_active', 1)
+            ->where('bb.status', '!=', 4)
+            ->whereNotNull('bid.lot_no')
+            ->where('bid.lot_no', '!=', '')
+            ->select(
+                DB::raw('CAST(bid.lot_no AS CHAR) as lot_key'),
+                'bb.id as batch_id',
+                'bb.batch_no',
+                'bb.doc_date',
+                'bid.quantity',
+                'bid.acid_percentage'
+            )
+            ->get()
+            ->groupBy('lot_key');
+
+        // Union of all lot keys
+        $allKeys = collect()
+            ->merge($recRows->keys())
+            ->merge($acidHeaders->keys())
+            ->unique()
+            ->values();
+
+        $lotFilter = $request->filled('lot_no') ? trim((string) $request->lot_no) : '';
+        $supFilter = $request->filled('supplier_id') ? (int) $request->supplier_id : null;
+        $matFilter = $request->filled('material_id') ? (int) $request->material_id : null;
+        $stageFilter = $request->filled('stage') ? (string) $request->stage : '';
+        $balFilter = $request->get('balance', 'all');
+        $recStatusFilter = $request->filled('receiving_status') && $request->receiving_status !== '' ? (string) $request->receiving_status : '';
+        $testStatusFilter = $request->filled('test_status') && $request->test_status !== '' ? (string) $request->test_status : '';
+        $bbsuBatchFilter = $request->filled('bbsu_batch_no') ? trim((string) $request->bbsu_batch_no) : '';
+        $acidMin = $request->filled('acid_min') ? (float) $request->acid_min : null;
+        $acidMax = $request->filled('acid_max') ? (float) $request->acid_max : null;
+        $dateFrom = $request->filled('date_from') ? $request->date_from : null;
+        $dateTo = $request->filled('date_to') ? $request->date_to : null;
+
+        $rows = [];
+        $totRec = 0.0; $totNet = 0.0; $totUsed = 0.0; $totBal = 0.0;
+        $fullyConsumedCount = 0; $overUsedCount = 0;
+
+        foreach ($allKeys as $lotKey) {
+            $rec = $recRows->get($lotKey);
+            $ahList = $acidHeaders->get($lotKey);
+            $ah = $ahList ? $ahList->first() : null;
+            $bbList = $bbsuRows->get($lotKey, collect());
+
+            $recStatus = $rec ? (int) $rec->min_status : null;
+            $recStatusLbl = $recStatus === null ? 'Not in Receiving' : match ($recStatus) {
+                0 => 'Draft',
+                1, 2 => 'Submitted',
+                3 => 'Completed',
+                4 => 'Cancelled',
+                default => 'Draft',
+            };
+
+            $testStatus = $ah ? (int) $ah->status : null;
+            $testStatusLbl = $testStatus === null ? 'Not Started' : ($testStatus === 0 ? 'Draft' : 'Submitted');
+
+            $netStat = $ah ? $netStats->get($ah->id) : null;
+            $netUsable = $netStat ? round((float) $netStat->net_usable, 3) : 0.0;
+            $usedQty = round((float) $bbList->sum('quantity'), 3);
+            $balanceQty = max(0.0, round($netUsable - $usedQty, 3));
+            $usedPct = $netUsable > 0 ? round(($usedQty / $netUsable) * 100, 1) : 0.0;
+            $overUsed = $usedQty > ($netUsable + 0.001);
+
+            if (!$rec) {
+                $stage = 'Manual Test';
+            } elseif ($recStatus !== 1 && $recStatus !== 2 && $recStatus !== 3) {
+                $stage = 'Receiving (Draft)';
+            } elseif (!$ah) {
+                $stage = 'Awaiting Test';
+            } elseif ($testStatus < 1) {
+                $stage = 'Testing In Progress';
+            } elseif ($usedQty <= 0) {
+                $stage = 'Ready (Unused)';
+            } elseif ($balanceQty <= 0) {
+                $stage = 'Fully Consumed';
+            } else {
+                $stage = 'Partially Used in BBSU';
+            }
+
+            $arrivalRaw = $rec?->arrival_date ?? $ah?->test_date ?? null;
+            $arrivalYmd = $arrivalRaw ? \Carbon\Carbon::parse($arrivalRaw)->format('Y-m-d') : null;
+            $supId = $rec?->supplier_id ?? $ah?->supplier_id ?? null;
+            $matId = $rec?->material_id ?? null;
+            $acidPct = $netStat ? round((float) ($netStat->avg_acid_pct ?? 0), 2) : null;
+
+            // Filters
+            if ($lotFilter !== '' && stripos($lotKey, $lotFilter) === false) continue;
+            if ($supFilter !== null && (int) $supId !== $supFilter) continue;
+            if ($matFilter !== null && (int) $matId !== $matFilter) continue;
+            if ($stageFilter !== '' && $stage !== $stageFilter) continue;
+            if ($balFilter === 'has' && $balanceQty <= 0) continue;
+            if ($balFilter === 'zero' && $balanceQty > 0) continue;
+            if ($recStatusFilter !== '') {
+                if ($recStatusFilter === 'none' && $recStatus !== null) continue;
+                if ($recStatusFilter !== 'none' && (string) $recStatus !== $recStatusFilter) continue;
+            }
+            if ($testStatusFilter !== '') {
+                if ($testStatusFilter === 'none' && $testStatus !== null) continue;
+                if ($testStatusFilter === '0' && $testStatus !== 0) continue;
+                if ($testStatusFilter === '1' && ($testStatus === null || $testStatus < 1)) continue;
+            }
+            if ($bbsuBatchFilter !== '') {
+                $matchBatch = $bbList->contains(fn($x) => stripos((string) $x->batch_no, $bbsuBatchFilter) !== false);
+                if (!$matchBatch) continue;
+            }
+            if ($acidMin !== null && ($acidPct === null || $acidPct < $acidMin)) continue;
+            if ($acidMax !== null && ($acidPct === null || $acidPct > $acidMax)) continue;
+            if ($dateFrom && (!$arrivalYmd || $arrivalYmd < $dateFrom)) continue;
+            if ($dateTo && (!$arrivalYmd || $arrivalYmd > $dateTo)) continue;
+
+            $recQty = $rec ? round((float) $rec->received_qty, 3) : 0.0;
+            $totRec += $recQty;
+            $totNet += $netUsable;
+            $totUsed += $usedQty;
+            $totBal += $balanceQty;
+            if ($stage === 'Fully Consumed') $fullyConsumedCount++;
+            if ($overUsed) $overUsedCount++;
+
+            $rows[] = [
+                'lot_no' => $lotKey,
+                'supplier_name' => $rec?->supplier_name ?? $ah?->supplier_name ?? '—',
+                'arrival_date' => $arrivalRaw ? \Carbon\Carbon::parse($arrivalRaw)->format('d/m/Y') : '—',
+                'arrival_sort' => $arrivalYmd ?? '0000-00-00',
+                'received_qty' => $recQty,
+                'receiving_status' => $recStatus,
+                'receiving_status_label' => $recStatusLbl,
+                'test_status_label' => $testStatusLbl,
+                'test_date' => $ah?->test_date ? \Carbon\Carbon::parse($ah->test_date)->format('d/m/Y') : '—',
+                'net_usable' => $netUsable,
+                'acid_pct' => $acidPct ?? 0.0,
+                'used_qty' => $usedQty,
+                'balance_qty' => $balanceQty,
+                'used_pct' => $usedPct,
+                'stage' => $stage,
+                'over_used' => $overUsed,
+                'batches_count' => $bbList->pluck('batch_id')->unique()->count(),
+                'batch_nos' => $bbList->pluck('batch_no')->unique()->values()->all(),
+                'acid_test_id' => $ah?->id,
+            ];
+        }
+
+        // Sorting
+        $sortBy = $request->get('sort_by', 'arrival_date');
+        $sortDir = strtolower($request->get('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+        usort($rows, function ($a, $b) use ($sortBy, $sortDir) {
+            $key = $sortBy === 'arrival_date' ? 'arrival_sort' : $sortBy;
+            $va = $a[$key] ?? '';
+            $vb = $b[$key] ?? '';
+            $cmp = is_numeric($va) && is_numeric($vb) ? ($va <=> $vb) : strcmp((string) $va, (string) $vb);
+            return $sortDir === 'asc' ? $cmp : -$cmp;
+        });
+
+        $totalRows = count($rows);
+        $perPage = max(1, min((int) $request->get('per_page', 50), 500));
+        $page = max(1, (int) $request->get('page', 1));
+        $all = (int) $request->get('all', 0) === 1;
+        $lastPage = $all ? 1 : max(1, (int) ceil($totalRows / $perPage));
+        $pagedRows = $all ? $rows : array_slice($rows, ($page - 1) * $perPage, $perPage);
+
+        return response()->json([
+            'status' => 'ok',
+            'group_by' => 'lot',
+            'rows' => array_values($pagedRows),
+            'totals' => [
+                'received_qty' => round($totRec, 3),
+                'net_usable' => round($totNet, 3),
+                'used_qty' => round($totUsed, 3),
+                'balance_qty' => round($totBal, 3),
+            ],
+            'cards' => [
+                'total_lots' => $totalRows,
+                'received_qty' => round($totRec, 3),
+                'net_usable' => round($totNet, 3),
+                'used_qty' => round($totUsed, 3),
+                'balance_qty' => round($totBal, 3),
+                'fully_consumed_lots' => $fullyConsumedCount,
+                'over_used_lots' => $overUsedCount,
+            ],
+            'meta' => [
+                'total' => $totalRows,
+                'page' => $page,
+                'per_page' => $perPage,
+                'last_page' => $lastPage,
+            ],
+        ]);
+    }
+
+    public function lotFlowDetail(string $lotNo): \Illuminate\Http\JsonResponse
+    {
+        $lotKey = trim($lotNo);
+
+        $rec = DB::table('receivings as r')
+            ->leftJoin('suppliers as s', 's.id', '=', 'r.supplier_id')
+            ->leftJoin('materials as m', 'm.id', '=', 'r.material_id')
+            ->where('r.is_active', 1)
+            ->whereRaw('CAST(r.lot_no AS CHAR) = ?', [$lotKey])
+            ->select(
+                DB::raw('SUM(COALESCE(r.received_qty, 0)) as qty'),
+                DB::raw('MAX(COALESCE(r.receipt_date, r.created_at)) as receipt_date'),
+                DB::raw('MIN(r.status) as status'),
+                DB::raw('MAX(s.supplier_name) as supplier'),
+                DB::raw('MAX(COALESCE(m.material_name, m.secondary_name)) as material')
+            )
+            ->first();
+
+        $ah = DB::table('acid_test_header')
+            ->where('is_active', 1)
+            ->whereRaw('CAST(lot_number AS CHAR) = ?', [$lotKey])
+            ->orderByDesc('id')
+            ->first();
+
+        $netUsable = 0.0;
+        $pallets = collect();
+        if ($ah) {
+            $pallets = DB::table('acid_test_percentage_details')
+                ->where('acid_test_id', $ah->id)
+                ->where('is_active', 1)
+                ->get();
+            $netUsable = round((float) $pallets->sum('net_weight'), 3);
+        }
+
+        $stockDesc = DB::table('acid_stock_conditions')
+            ->pluck('description', 'stock_code')
+            ->toArray();
+
+        $bbRows = DB::table('bbsu_input_details as bid')
+            ->join('bbsu_batches as bb', 'bb.id', '=', 'bid.bbsu_batch_id')
+            ->where('bid.is_active', 1)
+            ->where('bb.is_active', 1)
+            ->where('bb.status', '!=', 4)
+            ->whereRaw('CAST(bid.lot_no AS CHAR) = ?', [$lotKey])
+            ->select(
+                'bb.id as batch_id',
+                'bb.batch_no',
+                'bb.doc_date',
+                'bb.category',
+                'bb.status',
+                'bid.quantity',
+                'bid.material_breakdown'
+            )
+            ->orderBy('bb.doc_date')
+            ->orderBy('bb.id')
+            ->get();
+
+        $running = $netUsable;
+        $bbsuUsage = [];
+        $usedByCode = [];
+        foreach ($bbRows as $row) {
+            $qtyUsed = round((float) $row->quantity, 3);
+            $running = round($running - $qtyUsed, 3);
+            $bd = json_decode($row->material_breakdown ?? '[]', true);
+            if (!is_array($bd)) $bd = [];
+            $bdMapped = [];
+            foreach ($bd as $item) {
+                $code = (string) ($item['stock_code'] ?? $item['code'] ?? '');
+                $q = (float) ($item['qty'] ?? $item['quantity'] ?? 0);
+                if ($code !== '') {
+                    $usedByCode[$code] = ($usedByCode[$code] ?? 0) + $q;
+                }
+                $bdMapped[] = [
+                    'stock_code' => $code,
+                    'description' => $stockDesc[$code] ?? ($item['description'] ?? $code),
+                    'qty' => round($q, 3),
+                ];
+            }
+            $sNum = (int) $row->status;
+            $bbsuUsage[] = [
+                'batch_id' => $row->batch_id,
+                'batch_no' => $row->batch_no,
+                'doc_date' => $row->doc_date ? \Carbon\Carbon::parse($row->doc_date)->format('d/m/Y') : '—',
+                'category' => $row->category ?? '—',
+                'status' => $sNum,
+                'status_label' => match ($sNum) { 0 => 'Draft', 1, 2 => 'Submitted', 3 => 'Completed', 4 => 'Cancelled', default => 'Draft' },
+                'qty_used' => $qtyUsed,
+                'material_breakdown' => $bdMapped,
+                'running_balance' => $running,
+            ];
+        }
+
+        // Category balance
+        $netByCode = [];
+        foreach ($pallets as $p) {
+            $code = (string) ($p->stock_code ?? $p->ulab_type ?? 'UNCLASSIFIED');
+            $netByCode[$code] = ($netByCode[$code] ?? 0) + (float) $p->net_weight;
+        }
+        $allCodes = array_unique(array_merge(array_keys($netByCode), array_keys($usedByCode)));
+        $catBalance = [];
+        foreach ($allCodes as $code) {
+            $n = round($netByCode[$code] ?? 0, 3);
+            $u = round($usedByCode[$code] ?? 0, 3);
+            $catBalance[] = [
+                'stock_code' => $code,
+                'description' => $stockDesc[$code] ?? $code,
+                'net_weight' => $n,
+                'used' => $u,
+                'balance' => round(max(0, $n - $u), 3),
+            ];
+        }
+
+        $totalUsed = round((float) $bbRows->sum('quantity'), 3);
+        $recStatus = $rec && $rec->status !== null ? (int) $rec->status : null;
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => [
+                'lot_no' => $lotKey,
+                'receiving' => $rec && $rec->qty !== null ? [
+                    'date' => $rec->receipt_date ? \Carbon\Carbon::parse($rec->receipt_date)->format('d/m/Y') : '—',
+                    'qty' => round((float) $rec->qty, 3),
+                    'supplier' => $rec->supplier ?? '—',
+                    'material' => $rec->material ?? '—',
+                    'status' => $recStatus,
+                    'status_label' => $recStatus === null ? 'Not in Receiving' : match ($recStatus) { 0 => 'Draft', 1, 2 => 'Submitted', 3 => 'Completed', 4 => 'Cancelled', default => 'Draft' },
+                ] : null,
+                'acid_test' => $ah ? [
+                    'date' => $ah->test_date ? \Carbon\Carbon::parse($ah->test_date)->format('d/m/Y') : '—',
+                    'status' => (int) $ah->status,
+                    'status_label' => (int) $ah->status >= 1 ? 'Submitted' : 'Draft',
+                    'net_usable' => $netUsable,
+                    'acid_pct' => $netUsable > 0 ? round($pallets->sum(fn($p) => (float) $p->net_weight * (float) ($p->avg_acid_pct ?? 0)) / $netUsable, 2) : 0,
+                ] : null,
+                'bbsu_usage' => $bbsuUsage,
+                'category_balance' => $catBalance,
+                'totals' => [
+                    'net_usable' => $netUsable,
+                    'used_qty' => $totalUsed,
+                    'balance_qty' => round(max(0, $netUsable - $totalUsed), 3),
+                ],
+                'over_used' => $totalUsed > ($netUsable + 0.001),
+            ],
+        ]);
+    }
+
+    public function lotFlowBatchLots(int $batchId): \Illuminate\Http\JsonResponse
+    {
+        $batch = DB::table('bbsu_batches')
+            ->where('id', $batchId)
+            ->where('is_active', 1)
+            ->first();
+
+        if (!$batch) {
+            return response()->json(['status' => 'error', 'message' => 'BBSU batch not found.'], 404);
+        }
+
+        $details = DB::table('bbsu_input_details')
+            ->where('bbsu_batch_id', $batchId)
+            ->where('is_active', 1)
+            ->get();
+
+        $lotKeys = $details->pluck('lot_no')
+            ->map(fn($v) => trim((string) $v))
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
+        if (empty($lotKeys)) {
+            return response()->json([
+                'status' => 'ok',
+                'data' => [
+                    'batch' => [
+                        'id' => $batch->id,
+                        'batch_no' => $batch->batch_no,
+                        'doc_date' => $batch->doc_date ? \Carbon\Carbon::parse($batch->doc_date)->format('d/m/Y') : '—',
+                        'category' => $batch->category ?? '—',
+                    ],
+                    'total_lots' => 0,
+                    'total_qty' => 0,
+                    'weighted_acid' => 0,
+                    'lots' => [],
+                ],
+            ]);
+        }
+
+        $recRows = DB::table('receivings as r')
+            ->leftJoin('suppliers as s', 's.id', '=', 'r.supplier_id')
+            ->where('r.is_active', 1)
+            ->whereIn(DB::raw('CAST(r.lot_no AS CHAR)'), $lotKeys)
+            ->select(
+                DB::raw('CAST(r.lot_no AS CHAR) as lot_key'),
+                DB::raw('MIN(r.status) as min_status'),
+                DB::raw('MAX(s.supplier_name) as supplier_name')
+            )
+            ->groupBy(DB::raw('CAST(r.lot_no AS CHAR)'))
+            ->get()
+            ->keyBy('lot_key');
+
+        $acidHeaders = DB::table('acid_test_header as ah')
+            ->leftJoin('suppliers as s', 's.id', '=', 'ah.supplier_id')
+            ->where('ah.is_active', 1)
+            ->whereIn(DB::raw('CAST(ah.lot_number AS CHAR)'), $lotKeys)
+            ->select('ah.id', DB::raw('CAST(ah.lot_number AS CHAR) as lot_key'), 'ah.status', 's.supplier_name')
+            ->orderByDesc('ah.id')
+            ->get()
+            ->groupBy('lot_key');
+
+        $ahIds = $acidHeaders->flatten(1)->pluck('id')->unique()->values()->all();
+        $netByHeader = !empty($ahIds)
+            ? DB::table('acid_test_percentage_details')
+                ->whereIn('acid_test_id', $ahIds)
+                ->where('is_active', 1)
+                ->select('acid_test_id', DB::raw('SUM(net_weight) as net_usable'))
+                ->groupBy('acid_test_id')
+                ->pluck('net_usable', 'acid_test_id')
+            : collect();
+
+        $stockDesc = DB::table('acid_stock_conditions')
+            ->pluck('description', 'stock_code')
+            ->toArray();
+
+        $allUsage = DB::table('bbsu_input_details as bid')
+            ->join('bbsu_batches as bb', 'bb.id', '=', 'bid.bbsu_batch_id')
+            ->where('bid.is_active', 1)
+            ->where('bb.is_active', 1)
+            ->where('bb.status', '!=', 4)
+            ->whereIn(DB::raw('CAST(bid.lot_no AS CHAR)'), $lotKeys)
+            ->select(
+                DB::raw('CAST(bid.lot_no AS CHAR) as lot_key'),
+                'bb.id as batch_id',
+                'bb.doc_date',
+                'bid.quantity'
+            )
+            ->get()
+            ->groupBy('lot_key');
+
+        $totalQty = round((float) $details->sum('quantity'), 3);
+        $weightedAcidNum = 0.0;
+        $lots = [];
+
+        foreach ($details as $d) {
+            $lotKey = trim((string) $d->lot_no);
+            $qty = round((float) $d->quantity, 3);
+            $acid = round((float) ($d->acid_percentage ?? 0), 2);
+            $weightedAcidNum += ($qty * $acid);
+
+            $rec = $recRows->get($lotKey);
+            $ahList = $acidHeaders->get($lotKey);
+            $ah = $ahList ? $ahList->first() : null;
+            $netUsable = $ah ? (float) ($netByHeader[$ah->id] ?? 0) : 0.0;
+
+            $lotUsages = $allUsage->get($lotKey, collect());
+            $totalUsedAll = (float) $lotUsages->sum('quantity');
+            $usedUpToThis = (float) $lotUsages->filter(function ($u) use ($batch) {
+                $uDate = (string) ($u->doc_date ?? '');
+                $bDate = (string) ($batch->doc_date ?? '');
+                return $uDate < $bDate || ($uDate === $bDate && (int) $u->batch_id <= (int) $batch->id);
+            })->sum('quantity');
+
+            $balanceAfter = round(max(0.0, $netUsable - $usedUpToThis), 3);
+            $balAll = round(max(0.0, $netUsable - $totalUsedAll), 3);
+
+            $recStatus = $rec ? (int) $rec->min_status : null;
+            $testStatus = $ah ? (int) $ah->status : null;
+
+            if (!$rec) {
+                $stage = 'Manual Test';
+            } elseif (!in_array($recStatus, [1, 2, 3], true)) {
+                $stage = 'Receiving (Draft)';
+            } elseif (!$ah) {
+                $stage = 'Awaiting Test';
+            } elseif ($testStatus < 1) {
+                $stage = 'Testing In Progress';
+            } elseif ($totalUsedAll <= 0) {
+                $stage = 'Ready (Unused)';
+            } elseif ($balAll <= 0) {
+                $stage = 'Fully Consumed';
+            } else {
+                $stage = 'Partially Used in BBSU';
+            }
+
+            $bd = json_decode($d->material_breakdown ?? '[]', true);
+            if (!is_array($bd)) $bd = [];
+            $bdMapped = [];
+            foreach ($bd as $item) {
+                $code = (string) ($item['stock_code'] ?? $item['code'] ?? '');
+                $bdMapped[] = [
+                    'stock_code' => $code,
+                    'description' => $stockDesc[$code] ?? ($item['description'] ?? $code),
+                    'qty' => round((float) ($item['qty'] ?? $item['quantity'] ?? 0), 3),
+                ];
+            }
+
+            $lots[] = [
+                'lot_no' => $lotKey,
+                'supplier_name' => $rec?->supplier_name ?? $ah?->supplier_name ?? '—',
+                'qty' => $qty,
+                'pct_of_batch' => $totalQty > 0 ? round(($qty / $totalQty) * 100, 1) : 0.0,
+                'acid_pct' => $acid,
+                'material_breakdown' => $bdMapped,
+                'stage' => $stage,
+                'balance_after' => $balanceAfter,
+            ];
+        }
+
+        usort($lots, fn($a, $b) => $b['qty'] <=> $a['qty']);
+
+        return response()->json([
+            'status' => 'ok',
+            'data' => [
+                'batch' => [
+                    'id' => $batch->id,
+                    'batch_no' => $batch->batch_no,
+                    'doc_date' => $batch->doc_date ? \Carbon\Carbon::parse($batch->doc_date)->format('d/m/Y') : '—',
+                    'category' => $batch->category ?? '—',
+                ],
+                'total_lots' => count($lots),
+                'total_qty' => $totalQty,
+                'weighted_acid' => $totalQty > 0 ? round($weightedAcidNum / $totalQty, 2) : 0.0,
+                'lots' => $lots,
+            ],
+        ]);
     }
 
 }

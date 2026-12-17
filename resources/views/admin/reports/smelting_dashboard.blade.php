@@ -1152,6 +1152,7 @@
                             <th onclick="sortReport('date')">Date</th>
                             <th onclick="sortReport('batch_no')">Batch No</th>
                             <th onclick="sortReport('charge_no')">Charge No</th>
+                            <th>Period</th>
                             <th onclick="sortReport('rotary_no')">Rotary</th>
                             <th>Start</th>
                             <th>End</th>
@@ -1524,7 +1525,7 @@
         // REPORT
         // ════════════════════════════════════════════════════════════
         function resetReportFilters() {
-            ['rf_from', 'rf_to', 'rf_batch', 'rf_charge'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+            ['rf_from', 'rf_to', 'rf_batch', 'rf_charge', 'rf_period'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
             document.getElementById('rf_rotary').value = '';
             document.getElementById('rf_status').value = '';
             document.getElementById('rf_pp').value = '50';
@@ -1539,6 +1540,7 @@
                 date_to: document.getElementById('rf_to').value,
                 batch_no: document.getElementById('rf_batch').value,
                 charge_no: document.getElementById('rf_charge').value,
+                period: document.getElementById('rf_period')?.value || '',
                 rotary_no: document.getElementById('rf_rotary').value,
                 status: document.getElementById('rf_status').value,
                 sort_by: reportSort, sort_dir: reportDir,
@@ -1577,6 +1579,7 @@
                                                                         <td style="white-space:nowrap">${r.date}</td>
                                                                         <td style="font-weight:600">${esc(r.batch_no)}</td>
                                                                         <td>${esc(r.charge_no)}</td>
+                                                                        <td>${esc(r.period || '—')}</td>
                                                                         <td style="text-align:center">R${r.rotary_no}</td>
                                                                         <td>${r.start_time}</td><td>${r.end_time}</td>
                                                                         <td class="num" style="font-weight:700;color:var(--g)">${fmt(r.output_qty, 0)}</td>

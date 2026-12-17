@@ -308,6 +308,18 @@ Route::middleware('auth:sanctum')->group(function () {
           Route::get('refining/{id}/print-meta', [\App\Http\Controllers\Api\ReportController::class, 'refiningPrintMeta'])
                ->name('refining.print_meta');
 
+          Route::get('lot-flow/filters', [\App\Http\Controllers\Api\ReportController::class, 'lotFlowFilters'])
+               ->name('lot_flow.filters');
+
+          Route::get('lot-flow', [\App\Http\Controllers\Api\ReportController::class, 'lotFlow'])
+               ->name('lot_flow.index');
+
+          Route::get('lot-flow/{lotNo}/detail', [\App\Http\Controllers\Api\ReportController::class, 'lotFlowDetail'])
+               ->name('lot_flow.detail');
+
+          Route::get('lot-flow/batch/{batchId}/lots', [\App\Http\Controllers\Api\ReportController::class, 'lotFlowBatchLots'])
+               ->name('lot_flow.batch_lots');
+
           Route::get('refining/filters', [\App\Http\Controllers\Api\ReportController::class, 'refiningReportFilters'])
                ->name('refining.filters');
 

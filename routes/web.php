@@ -99,6 +99,8 @@ Route::prefix('admin/reports')->name('admin.reports.')->group(function () {
         ->name('smeltingDashboard');
     Route::get('smelting-analysis', [\App\Http\Controllers\Web\ReportWebController::class, 'smeltingAnalysis'])
         ->name('smeltingAnalysis');
+    Route::get('lot-flow', [\App\Http\Controllers\Web\ReportWebController::class, 'lotFlow'])
+        ->name('lotFlow');
 
     Route::get('refining-dashboard', [\App\Http\Controllers\Web\ReportWebController::class, 'refiningDashboard'])
         ->name('refiningDashboard');

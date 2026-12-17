@@ -154,6 +154,7 @@ class SmeltingBatchController extends Controller
         $request->validate([
             'batch_no' => 'required|string|unique:smelting_batches,batch_no',
             'charge_no' => 'nullable|string|max:50',
+            'period' => 'nullable|string|max:100',
             'rotary_no' => 'required|integer|in:1,2',
             'date' => 'required|date',
             'start_time' => 'nullable|date_format:H:i',
@@ -169,6 +170,7 @@ class SmeltingBatchController extends Controller
             $batch = SmeltingBatch::create([
                 'batch_no' => $request->batch_no,
                 'charge_no' => $chargeNo,
+                'period' => $request->filled('period') ? trim((string) $request->period) : null,
                 'rotary_no' => $request->rotary_no,
                 'date' => $request->date,
                 'start_time' => $request->date . ' ' . ($request->start_time ?? '00:00') . ':00',
@@ -249,6 +251,7 @@ class SmeltingBatchController extends Controller
 
             $request->validate([
                 'charge_no' => 'nullable|string|max:50',
+                'period' => 'nullable|string|max:100',
             ]);
 
             $newRotary = $request->filled('rotary_no') ? (int) $request->rotary_no : (int) $batch->rotary_no;
@@ -259,6 +262,7 @@ class SmeltingBatchController extends Controller
             $batch->update([
                 'rotary_no' => $newRotary,
                 'charge_no' => $updatedChargeNo,
+                'period' => $request->has('period') ? ($request->filled('period') ? trim((string) $request->period) : null) : $batch->period,
                 'date' => $request->date ?? $batch->date,
                 'start_time' => $request->filled('start_time')
                     ? ($request->date ?? \Carbon\Carbon::parse($batch->date)->format('Y-m-d')) . ' ' . $request->start_time . ':00'

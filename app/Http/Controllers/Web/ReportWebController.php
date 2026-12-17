@@ -41,6 +41,11 @@ class ReportWebController extends Controller
     {
         return view('admin.reports.smelting_analysis');
     }
+
+    public function lotFlow()
+    {
+        return view('admin.reports.lot_flow');
+    }
     public function refiningDashboard()
     {
         return view('admin.reports.refining_dashboard');

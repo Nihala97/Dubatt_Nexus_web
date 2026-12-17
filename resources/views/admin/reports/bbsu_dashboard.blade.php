@@ -1239,6 +1239,13 @@
                             </svg><input type="text" id="f_batch_no" placeholder="Search batch…" oninput="onFilterChange()">
                         </div>
                     </div>
+                    <div class="field"><label>Period</label>
+                        <div class="iw"><svg class="ico" viewBox="0 0 24 24">
+                                <circle cx="12" cy="12" r="10" />
+                                <polyline points="12 6 12 12 16 14" />
+                            </svg><input type="text" id="f_period" placeholder="Search period…" oninput="onFilterChange()">
+                        </div>
+                    </div>
                     <div class="field"><label>Status</label>
                         <div class="iw"><svg class="ico" viewBox="0 0 24 24">
                                 <circle cx="12" cy="12" r="10" />
@@ -1314,6 +1321,7 @@
                                     </svg><svg class="ico-desc" viewBox="0 0 24 24">
                                         <polyline points="6 9 12 15 18 9" />
                                     </svg></span></th>
+                            <th>Period</th>
                             <th>Start</th>
                             <th>End</th>
                             <th style="text-align:center">Status</th>
@@ -1753,6 +1761,7 @@
                 date_to: document.getElementById('f_date_to').value,
                 category: document.getElementById('f_category').value,
                 batch_no: document.getElementById('f_batch_no').value,
+                period: document.getElementById('f_period')?.value || '',
                 status: document.getElementById('f_status').value,
                 sort_by: currentSort, sort_dir: currentDir,
                 per_page: document.getElementById('f_per_page').value,
@@ -1791,6 +1800,7 @@
                             <td>${offset + i + 1} &nbsp;<small style="color:var(--txtmu)">${escHtml(r.doc_date)}</small></td>
                             <td style="font-weight:600">${escHtml(r.batch_no)}</td>
                             <td>${escHtml(r.category)}</td>
+                            <td>${escHtml(r.period || '—')}</td>
                             <td>${escHtml(r.start_time)}</td>
                             <td>${escHtml(r.end_time)}</td>
                             <td style="text-align:center">${badge}</td>
@@ -1824,7 +1834,7 @@
         function sortBy(col) { currentDir = currentSort === col ? (currentDir === 'asc' ? 'desc' : 'asc') : 'desc'; currentSort = col; loadReport(1); }
         function updateSortHeaders() { document.querySelectorAll('#reportTable thead th').forEach(th => { th.classList.remove('sort-asc', 'sort-desc'); if (th.dataset.col === currentSort) th.classList.add(currentDir === 'asc' ? 'sort-asc' : 'sort-desc'); }); }
         function onFilterChange() { clearTimeout(filterTimer); filterTimer = setTimeout(() => loadReport(1), 350); }
-        function resetFilters() { ['f_date_from', 'f_date_to', 'f_batch_no'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });['f_category', 'f_status'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; }); document.getElementById('f_per_page').value = '50'; currentSort = 'doc_date'; currentDir = 'desc'; loadReport(1); }
+        function resetFilters() { ['f_date_from', 'f_date_to', 'f_batch_no', 'f_period'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });['f_category', 'f_status'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; }); document.getElementById('f_per_page').value = '50'; currentSort = 'doc_date'; currentDir = 'desc'; loadReport(1); }
         function setLoading(on) { if (on) { document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="13"><span class="spinner"></span>Loading…</td></tr>`; document.getElementById('reportFoot').style.display = 'none'; document.getElementById('pagBar').style.display = 'none'; } }
         function renderError() { document.getElementById('reportBody').innerHTML = `<tr class="state-row"><td colspan="13" style="color:var(--err)">Failed to load data.</td></tr>`; }
 

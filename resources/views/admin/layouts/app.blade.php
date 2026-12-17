@@ -696,6 +696,16 @@
                 </svg>
                 <span class="nav-label">Smelting Analysis</span>
             </a>
+
+            <a href="{{ route('admin.reports.lotFlow') }}" data-label="Lot Flow Report"
+                data-permission="acid_test_status_rpt"
+                class="nav-item {{ request()->routeIs('admin.reports.lotFlow') ? 'active' : '' }}">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                </svg>
+                <span class="nav-label">Lot Flow Report</span>
+            </a>
             <a href="{{ route('admin.reports.refiningDashboard') }}" data-label="Refining Dashboard"
                 data-permission="refining_dashboard"
                 class="nav-item {{ request()->routeIs('admin.reports.refiningDashboard') ? 'active' : '' }}">

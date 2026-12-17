@@ -17,6 +17,7 @@ class BbsuBatch extends Model
         'end_time',
         'doc_date',
         'category',
+        'period',
         'status',
         'is_active',
         'created_by',

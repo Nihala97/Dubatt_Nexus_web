@@ -147,6 +147,7 @@ class BbsuBatchController extends Controller
                 'end_time' => $request->end_time,
                 'doc_date' => $request->doc_date,
                 'category' => $request->category,
+                'period' => $request->period,
                 'status' => 0,
                 'is_active' => true,
                 'created_by' => $userId,
@@ -394,6 +395,7 @@ class BbsuBatchController extends Controller
                 'end_time' => $request->end_time,
                 'doc_date' => $request->doc_date,
                 'category' => $request->category,
+                'period' => $request->period,
                 'updated_by' => $userId,
             ]);
 
